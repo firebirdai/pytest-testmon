@@ -1,16 +1,22 @@
 """Opt-in deployment capability for the separately versioned CI proof API."""
 
 import json
+import logging
 import os
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from queue import SimpleQueue
+from threading import Event, Thread
 from uuid import uuid4
 
 import pytest
 from _pytest.junitxml import mangle_test_address
+
+
+log = logging.getLogger(__name__)
 
 
 class ProofEvents:
@@ -29,19 +35,25 @@ class ProofEvents:
         self.only_proofs = False
         self.certified = []
         self.fingerprints = {}
+        self.available = set()
+        self.notifications = SimpleQueue()
+        self.stop_watching = Event()
 
-    def call(self, operation, payload):
-        request = urllib.request.Request(
+    def request(self, operation, payload):
+        return urllib.request.Request(
             f"{self.endpoint}/{operation}",
             data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json", "x-api-key": self.key},
         )
-        with urllib.request.urlopen(request, timeout=15) as response:
+
+    def call(self, operation, payload):
+        with urllib.request.urlopen(
+            self.request(operation, payload), timeout=15
+        ) as response:
             return json.load(response)
 
-    @pytest.hookimpl(trylast=True)
-    def pytest_collection_modifyitems(self, session, config, items):
-        collected = {item.nodeid for item in items}
+    def plan(self, nodeids):
+        collected = set(nodeids)
         self.requested = self.manifests.keys() & collected
         self.only_proofs = bool(collected) and collected <= self.manifests.keys()
         missing = self.manifests.keys() - collected
@@ -58,7 +70,7 @@ class ProofEvents:
                 or manifest["name"] != name
             ):
                 raise pytest.UsageError(f"Proof identity does not match {node}")
-        requested = [item.nodeid for item in items if item.nodeid in self.manifests]
+        requested = [node for node in nodeids if node in self.manifests]
         for offset in range(0, len(requested), 64):
             names = requested[offset : offset + 64]
             results = self.call(
@@ -74,14 +86,97 @@ class ProofEvents:
                 state = decision["state"]
                 self.fingerprints[name] = decision["fingerprint"]
                 if state == "reused":
-                    self.reused.add(name)
+                    self.available.add(name)
                 elif state == "claimed":
                     self.owned.add(name)
                 elif state == "joined":
                     self.joined.add(name)
                 else:
                     raise pytest.UsageError(f"Unexpected proof status: {state}")
-        removed = [item for item in items if item.nodeid in self.reused]
+
+    def watch_joined(self):
+        requested = {self.fingerprints[node]: node for node in self.joined}
+        pending = dict(sorted(requested.items()))
+        try:
+            while pending and not self.stop_watching.is_set():
+                # The v2 watch accepts at most 16 fingerprints in one request.
+                keys = list(pending)[:16]
+                request = self.request("watch", {"fingerprints": keys})
+                with urllib.request.urlopen(request, timeout=7) as response:
+                    for line in response:
+                        if self.stop_watching.is_set():
+                            return
+                        if not line.startswith(b"data:"):
+                            continue
+                        proof = json.loads(line[len(b"data:") :])
+                        if proof.get("evidence") and proof.get("fingerprint") in keys:
+                            node = pending.pop(proof["fingerprint"], None)
+                            if node is not None:
+                                self.notifications.put(node)
+                # Rotate the current window so an unresolved fingerprint cannot starve the rest.
+                for key in keys:
+                    if key in pending:
+                        pending[key] = pending.pop(key)
+                self.stop_watching.wait(0.25)
+        except (OSError, ValueError, AttributeError):
+            log.warning(
+                "Testmon proof watch disconnected; pending tests remain runnable",
+                exc_info=True,
+            )
+
+    def reuse_before_dispatch(self, nodeid):
+        while not self.notifications.empty():
+            self.available.add(self.notifications.get_nowait())
+        if nodeid not in self.available:
+            return False
+        self.reused.add(nodeid)
+        return True
+
+    @pytest.hookimpl(optionalhook=True, tryfirst=True)
+    def pytest_xdist_make_scheduler(self, config, log):
+        from xdist.scheduler.loadfile import LoadFileScheduling
+
+        events = self
+
+        class ProofLoadFileScheduling(LoadFileScheduling):
+            prioritized = False
+
+            def schedule(self):
+                if self.collection is None:
+                    nodeids = next(iter(self.registered_collections.values()))
+                    if all(
+                        items == nodeids
+                        for items in self.registered_collections.values()
+                    ):
+                        events.plan(nodeids)
+                        if events.joined:
+                            Thread(target=events.watch_joined, daemon=True).start()
+                super().schedule()
+
+            def _assign_work_unit(self, node):
+                # Preserve xdist indices, file grouping, lookahead and crash handling.
+                if not self.prioritized:
+                    self.prioritized = True
+                    for scope, unit in list(self.workqueue.items()):
+                        if unit.keys() <= events.joined:
+                            self.workqueue.move_to_end(scope)
+                while self.workqueue:
+                    scope, unit = next(iter(self.workqueue.items()))
+                    for nodeid, complete in unit.items():
+                        if not complete and events.reuse_before_dispatch(nodeid):
+                            unit[nodeid] = True
+                    if not all(unit.values()):
+                        super()._assign_work_unit(node)
+                        return
+                    del self.workqueue[scope]
+                node.shutdown()
+
+        return ProofLoadFileScheduling(config, log)
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_collection_modifyitems(self, session, config, items):
+        self.plan([item.nodeid for item in items])
+        removed = [item for item in items if self.reuse_before_dispatch(item.nodeid)]
         if removed:
             config.hook.pytest_deselected(items=removed)
         runnable = [item for item in items if item.nodeid not in self.reused]
@@ -137,6 +232,7 @@ class ProofEvents:
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session):
+        self.stop_watching.set()
         self.publisher.shutdown(wait=True)
         for report in self.reports:
             outcome = report.result()
@@ -167,11 +263,11 @@ class ProofEvents:
 
 def pytest_configure(config):
     path = os.environ.get("TESTMON_V2_PROOF_MANIFEST")
-    if not path:
+    if not path or hasattr(config, "workerinput"):
         return
-    if getattr(config.option, "numprocesses", 0):
+    if getattr(config.option, "numprocesses", 0) and config.option.dist != "loadfile":
         raise pytest.UsageError(
-            "The v2 proof rollout requires a single pytest controller"
+            "The v2 proof rollout requires --dist loadfile with xdist"
         )
     endpoint = os.environ.get("TESTMON_V2_PROOF_URL")
     key = os.environ.get("TMNET_API_KEY")

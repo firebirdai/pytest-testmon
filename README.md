@@ -35,11 +35,15 @@ reviewed v2 server deployment, load `-p testmon.proof_events` and set
 `TESTMON_V2_PROOF_URL`, `TESTMON_V2_PROOF_MANIFEST`, and the existing
 `TMNET_API_KEY`. The manifest maps exact pytest node IDs to their full proof
 input declarations. Each fact must equal its node ID and its classname and name
-must match the pytest JUnit identity. This pilot supports a single pytest controller without
-xdist. CI must collect the declared nodes when invoking this pilot. Use an
+must match the pytest JUnit identity. The pilot supports serial pytest and xdist
+with `--dist loadfile`. The xdist controller plans and publishes results once
+for all its workers. CI must collect the declared nodes. Use an
 explicit target and `--testmon-noselect` for that target.
 
 A result can be reused when the server has a verified certificate. This
-client runs its own available checks before returning to shared checks. If a
-shared result has not arrived, the runner can request a speculative claim.
-A result is sent to the server only after setup, call and teardown pass.
+controller observes joined proofs in the background and can remove a test
+that has not been assigned to a worker. Files containing independent tests
+run ahead of files containing only joined tests. If a proof is still missing
+at dispatch, the worker runs the test. A controller publishes an owned result
+after setup, call and teardown pass. Serial pytest retains its speculative
+claim at test setup.
