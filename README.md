@@ -46,8 +46,10 @@ worker, and the controller sends only enough tests for xdist’s lookahead. A
 proof can remove a test from the file’s undispatched remainder. Files containing independent tests
 run ahead of files containing only joined tests. If a proof is still missing
 at dispatch, the worker runs the test. A controller publishes an owned result
-after setup, call and teardown pass. Serial pytest retains its speculative
-claim at test setup.
+after setup, call and teardown pass. After a joined test passes, the publisher
+can request a backup claim for its planned fingerprint and publish the result.
+The worker does not wait for that request. Serial pytest can also request a
+speculative claim at test setup.
 
 If the proof API is down or busy, the run logs a warning and executes its tests.
 A failed managed test is reported too, so the server can withdraw its proof. Any

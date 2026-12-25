@@ -218,7 +218,7 @@ class ProofEvents:
         if report.nodeid in self.failed:
             # Any runner's failure withdraws the proof, whether or not it owns it.
             self.publish(self.withdrawals, report.nodeid, failed=True)
-        elif report.nodeid in self.owned and all(
+        elif (report.nodeid in self.owned or report.nodeid in self.joined) and all(
             phases.get(phase) for phase in ("setup", "call", "teardown")
         ):
             self.publish(self.reports, report.nodeid)
@@ -235,14 +235,37 @@ class ProofEvents:
             ET.SubElement(case, "failure")
         futures.append(
             self.publisher.submit(
-                self.try_call,
-                "certify",
+                self.certify,
+                manifest,
+                ET.tostring(suite, encoding="unicode"),
+                self.fingerprints[nodeid]
+                if not failed and nodeid not in self.owned
+                else None,
+            )
+        )
+
+    def certify(self, manifest, junit, joined_fingerprint):
+        if joined_fingerprint is not None:
+            # Only try for a backup after the worker has run a clean test. The
+            # controller's dispatch and the worker's setup never wait for it.
+            results = self.try_call(
+                "plan",
                 {
                     "owner": self.owner,
-                    "manifest": manifest,
-                    "junit": ET.tostring(suite, encoding="unicode"),
+                    "manifests": [manifest],
+                    "speculate": True,
                 },
             )
+            if (
+                not isinstance(results, list)
+                or len(results) != 1
+                or not isinstance(result := results[0], dict)
+                or result.get("fingerprint") != joined_fingerprint
+                or result.get("state") not in ("claimed", "speculative")
+            ):
+                return None
+        return self.try_call(
+            "certify", {"owner": self.owner, "manifest": manifest, "junit": junit}
         )
 
     @pytest.hookimpl(trylast=True)

@@ -476,3 +476,69 @@ def test_xdist_requeues_the_unsent_file_tail_when_a_worker_crashes(
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     result.assert_outcomes(passed=3, failed=1)
     assert (pytester.path / "tail-executed").exists()
+
+
+@pytest.mark.parametrize(
+    ("retry_fingerprint", "retry_state", "accepted"),
+    [
+        ("shared", "speculative", True),
+        ("shared", "joined", False),
+        ("shared", "reused", False),
+        ("different", "speculative", False),
+    ],
+)
+def test_xdist_only_publishes_a_completed_joined_test_with_a_matching_claim(
+    pytester, monkeypatch, retry_fingerprint, retry_state, accepted
+):
+    import json
+    from threading import get_ident
+
+    pytest.importorskip("xdist")
+    pytester.makepyfile(
+        test_joined="def test_joined():\n    pass",
+        test_independent="def test_independent():\n    pass",
+    )
+    node = "test_joined.py::test_joined"
+    manifest = pytester.path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                node: {
+                    "fact": node,
+                    "classname": "test_joined",
+                    "name": "test_joined",
+                    "scope": "recovery",
+                    "recipe": "pytest",
+                    "revision": "source",
+                    "inputs": [],
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(manifest))
+    monkeypatch.setenv("TESTMON_V2_PROOF_RECEIPT", str(pytester.path / "receipt.json"))
+    monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
+    monkeypatch.setenv("TMNET_API_KEY", "test-key")
+    controller = get_ident()
+    published = []
+
+    def call(_events, operation, payload):
+        if operation == "plan" and not payload.get("speculate"):
+            return [{"state": "joined", "fingerprint": "shared"}]
+        assert get_ident() != controller
+        if operation == "plan":
+            return [{"state": retry_state, "fingerprint": retry_fingerprint}]
+        assert operation == "certify"
+        published.append(payload["manifest"]["fact"])
+        return {"state": "certified", "fingerprint": "shared"}
+
+    monkeypatch.setattr(ProofEvents, "call", call)
+    monkeypatch.setattr(ProofEvents, "watch_joined", lambda _: None)
+    result = pytester.runpytest_inprocess(
+        "-p", "testmon.proof_events", "-n", "2", "--dist", "loadfile"
+    )
+    result.assert_outcomes(passed=2)
+    assert published == ([node] if accepted else [])
+    receipt = json.loads((pytester.path / "receipt.json").read_text())
+    assert receipt["certified"] == (["shared"] if accepted else [])
+    assert not receipt["reused"]
