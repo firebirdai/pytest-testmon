@@ -214,6 +214,34 @@ def get_running_as(config):
     return "controller"
 
 
+def can_prune_observations(config: Config) -> bool:
+    """Only a complete collection can tell us that an absent test was removed."""
+    filters = (
+        "keyword",
+        "markexpr",
+        "lf",
+        "deselect",
+        "ignore",
+        "ignore_glob",
+        "pyargs",
+    )
+    if any(config.getoption(option, default=None) for option in filters):
+        return False
+    if any("::" in arg for arg in config.args):
+        return False
+
+    invocation = config.invocation_params.dir
+    collected_paths = [(invocation / arg).resolve() for arg in config.args]
+    test_paths = config.getini("testpaths") or ["."]
+    return all(
+        any(
+            (config.rootpath / root).resolve().is_relative_to(path)
+            for path in collected_paths
+        )
+        for root in test_paths
+    )
+
+
 def register_plugins(config, should_select, should_collect, cov_plugin):
     if should_select or should_collect:
         config.pluginmanager.register(
@@ -383,7 +411,9 @@ class TestmonCollect:
             "controller",
         )
         if should_sync:
-            config.testmon_data.sync_db_fs_tests(retain=set(self.raw_test_names))
+            config.testmon_data.sync_db_fs_tests(
+                retain=set(self.raw_test_names), prune=can_prune_observations(config)
+            )
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_protocol(self, item, nextitem):  # pylint: disable=unused-argument
@@ -469,7 +499,9 @@ class TestmonXdistSync:
     def pytest_xdist_node_collection_finished(self, node, ids):  # pylint: disable=invalid-name
         self.await_nodes += -1
         if self.await_nodes == 0 and self.sync:
-            node.config.testmon_data.sync_db_fs_tests(retain=set(ids))
+            node.config.testmon_data.sync_db_fs_tests(
+                retain=set(ids), prune=can_prune_observations(node.config)
+            )
 
 
 def sort_items_by_duration(items, avg_durations) -> None:

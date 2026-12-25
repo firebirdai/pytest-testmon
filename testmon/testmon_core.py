@@ -406,7 +406,7 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes
             test_executions_fingerprints[context] = deps_n_outcomes
         return test_executions_fingerprints
 
-    def sync_db_fs_tests(self, retain):
+    def sync_db_fs_tests(self, retain, *, prune=True):
         collected = retain.union(set(self.stable_test_names))
         add = list(collected - set(self.all_tests))
         test_execution_file_fps = {
@@ -426,8 +426,9 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes
         if test_execution_file_fps:
             self.save_test_execution_file_fps(test_execution_file_fps)
 
-        to_delete = list(set(self.all_tests) - collected)
-        self.db.delete_test_executions(to_delete, self.exec_id)
+        if prune:
+            to_delete = list(set(self.all_tests) - collected)
+            self.db.delete_test_executions(to_delete, self.exec_id)
 
     def determine_stable(self):
         """Decide which tests are affected; with testmon.net, any failure means .testmondata."""

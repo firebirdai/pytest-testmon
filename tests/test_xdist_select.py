@@ -1,4 +1,5 @@
 import socket
+import sqlite3
 
 import pytest
 
@@ -7,6 +8,46 @@ from testmon.testmon_core import get_data_file_path
 pytest_plugins = ("pytester",)
 
 pytest.importorskip("xdist")
+
+
+@pytest.mark.parametrize("workers", [(), ("-n", "2", "--dist", "loadfile")])
+def test_filtered_collection_keeps_observations_until_full_collection_confirms_removal(
+    pytester, workers
+):
+    pytester.makeini("[pytest]\ntestpaths = test\nmarkers = journey: persisted journey")
+    test_root = pytester.path / "test"
+    test_root.mkdir()
+    (test_root / "test_pr.py").write_text("def test_pr():\n    assert True\n")
+    journey = test_root / "test_journey.py"
+    journey.write_text(
+        "import pytest\n\n@pytest.mark.journey\ndef test_journey():\n    assert 1 == 1\n"
+    )
+    pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(passed=2)
+
+    def observed_names():
+        with sqlite3.connect(pytester.path / get_data_file_path()) as database:
+            return {
+                name
+                for (name,) in database.execute("SELECT test_name FROM test_execution")
+            }
+
+    expected = {"test/test_journey.py::test_journey", "test/test_pr.py::test_pr"}
+    assert observed_names() == expected
+    journey.write_text(journey.read_text().replace("assert 1 == 1", "assert 2 == 2"))
+    pytester.runpytest_subprocess(
+        "--testmon", "--testmon-forceselect", "-m", "not journey", *workers
+    ).assert_outcomes(passed=0, failed=0)
+    assert observed_names() == expected
+    pytester.runpytest_subprocess(
+        "--testmon", "--testmon-forceselect", "test/test_pr.py", *workers
+    ).assert_outcomes(passed=0, failed=0)
+    assert observed_names() == expected
+
+    journey.unlink()
+    pytester.runpytest_subprocess("--testmon", "test", *workers).assert_outcomes(
+        failed=0
+    )
+    assert observed_names() == {"test/test_pr.py::test_pr"}
 
 
 @pytest.fixture
