@@ -26,3 +26,30 @@ We would like to run testmon within your project, collect data and improve!
 We'll prepare the PR for you and set everything up so that no tests are deselected initially.
 You can start using the full functionality whenever the reliability and time savings seem right!
 Please <a href="https://www.testmon.net/">SIGN UP</a> and we'll contact you shortly.
+
+
+### Firebird v2 proof trial
+
+The existing native Testmon protocol stays enabled. On a runner that has the
+reviewed v2 server deployment, load `-p testmon.proof_events` and set
+`TESTMON_V2_PROOF_URL`, `TESTMON_V2_PROOF_MANIFEST`, and the existing
+`TMNET_API_KEY`. The manifest maps exact pytest node IDs to their full proof
+input declarations. Each fact must equal its node ID and its classname and name
+must match the pytest JUnit identity. The pilot supports serial pytest and xdist
+with `--dist loadfile`. The xdist controller plans and publishes results once
+for all its workers. CI must collect the declared nodes. Use an
+explicit target and `--testmon-noselect` for that target.
+
+A result can be reused when the server has a verified certificate. This
+controller observes joined proofs in the background. Each file stays on one
+worker, and the controller sends only enough tests for xdist’s lookahead. A
+proof can remove a test from the file’s undispatched remainder. Files containing independent tests
+run ahead of files containing only joined tests. If a proof is still missing
+at dispatch, the worker runs the test. A controller publishes an owned result
+after setup, call and teardown pass. Serial pytest retains its speculative
+claim at test setup.
+
+If the proof API is down or busy, the run logs a warning and executes its tests.
+A failed managed test is reported too, so the server can withdraw its proof. Any
+job holding the project key, including pull request test code, can publish a
+proof, and the manifest producer is responsible for listing every input.
