@@ -24,6 +24,9 @@ class ProofEvents:
         self.phases = {}
         self.reports = []
         self.publisher = ThreadPoolExecutor(max_workers=1)
+        self.requested = set()
+        self.only_proofs = False
+        self.certified = []
 
     def call(self, operation, payload):
         request = urllib.request.Request(
@@ -37,6 +40,8 @@ class ProofEvents:
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, session, config, items):
         collected = {item.nodeid for item in items}
+        self.requested = self.manifests.keys() & collected
+        self.only_proofs = bool(collected) and collected <= self.manifests.keys()
         missing = self.manifests.keys() - collected
         if missing:
             raise pytest.UsageError(
@@ -84,6 +89,7 @@ class ProofEvents:
             },
         )
         if result["state"] == "reused":
+            self.reused.add(item.nodeid)
             pytest.skip("A verified result arrived before this test started")
         if result["state"] in ("claimed", "speculative"):
             self.owned.add(item.nodeid)
@@ -117,10 +123,30 @@ class ProofEvents:
             )
         )
 
+    @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session):
         self.publisher.shutdown(wait=True)
         for report in self.reports:
-            report.result()
+            outcome = report.result()
+            if outcome["state"] not in ("certified", "reused"):
+                raise pytest.UsageError("A proof report was not accepted")
+            self.certified.append(outcome["fingerprint"])
+        if (
+            session.exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
+            and self.only_proofs
+            and self.requested
+            and self.requested <= self.reused
+        ):
+            session.exitstatus = pytest.ExitCode.OK
+        receipt = os.environ.get("TESTMON_V2_PROOF_RECEIPT")
+        if receipt:
+            Path(receipt).write_text(
+                json.dumps(
+                    {"reused": sorted(self.reused), "certified": self.certified},
+                    sort_keys=True,
+                ),
+                encoding="utf-8",
+            )
 
 
 def pytest_configure(config):
