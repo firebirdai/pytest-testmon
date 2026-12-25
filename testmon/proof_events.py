@@ -27,6 +27,7 @@ class ProofEvents:
         self.requested = set()
         self.only_proofs = False
         self.certified = []
+        self.fingerprints = {}
 
     def call(self, operation, payload):
         request = urllib.request.Request(
@@ -61,6 +62,7 @@ class ProofEvents:
                 raise pytest.UsageError("Incomplete proof plan")
             for name, decision in zip(names, results, strict=True):
                 state = decision["state"]
+                self.fingerprints[name] = decision["fingerprint"]
                 if state == "reused":
                     self.reused.add(name)
                 elif state == "claimed":
@@ -142,7 +144,11 @@ class ProofEvents:
         if receipt:
             Path(receipt).write_text(
                 json.dumps(
-                    {"reused": sorted(self.reused), "certified": self.certified},
+                    {
+                        "reused": sorted(self.reused),
+                        "certified": self.certified,
+                        "fingerprints": self.fingerprints,
+                    },
                     sort_keys=True,
                 ),
                 encoding="utf-8",

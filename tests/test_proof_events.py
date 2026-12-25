@@ -14,7 +14,11 @@ def test_join_does_not_block_independent_work_and_reports_after_teardown(monkeyp
     def call(operation, payload):
         calls.append((operation, payload))
         if operation == "plan":
-            return [{"state": "joined"}, {"state": "claimed"}, {"state": "reused"}]
+            return [
+                {"state": "joined", "fingerprint": "first"},
+                {"state": "claimed", "fingerprint": "second"},
+                {"state": "reused", "fingerprint": "third"},
+            ]
         return {"state": "certified", "fingerprint": "verified"}
 
     monkeypatch.setattr(events, "call", call)
