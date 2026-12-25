@@ -48,3 +48,8 @@ run ahead of files containing only joined tests. If a proof is still missing
 at dispatch, the worker runs the test. A controller publishes an owned result
 after setup, call and teardown pass. Serial pytest retains its speculative
 claim at test setup.
+
+If the proof API is down or busy, the run logs a warning and executes its tests.
+A failed managed test is reported too, so the server can withdraw its proof. Any
+job holding the project key, including pull request test code, can publish a
+proof, and the manifest producer is responsible for listing every input.

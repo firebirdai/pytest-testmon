@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 
@@ -80,6 +81,107 @@ def test_only_clean_passes_are_published(monkeypatch, outcome):
         events.pytest_runtest_logreport(report)
     events.pytest_sessionfinish(SimpleNamespace(exitstatus=0))
     assert calls == []
+
+
+def test_a_failure_is_reported_so_the_proof_can_be_withdrawn(monkeypatch):
+    manifest = {"candidate": {"classname": "example", "name": "candidate"}}
+    events = ProofEvents("http://localhost/v2/proofs", "test-key", manifest)
+    calls = []
+
+    def reject(operation, payload):
+        calls.append((operation, payload["junit"]))
+        raise HTTPError("url", 422, "JUnitFailed", {}, None)
+
+    monkeypatch.setattr(events, "call", reject)
+    # This runner never claimed the test: a failure still has to reach the server.
+    for when in ("setup", "call", "teardown"):
+        events.pytest_runtest_logreport(
+            SimpleNamespace(
+                nodeid="candidate",
+                when=when,
+                passed=when != "call",
+                failed=when == "call",
+            )
+        )
+    events.pytest_sessionfinish(SimpleNamespace(exitstatus=1))
+    assert [operation for operation, _ in calls] == ["certify"]
+    assert "<failure" in calls[0][1]
+
+
+def proof_run(pytester, monkeypatch, url):
+    import json
+
+    manifest = pytester.path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "test_a.py::test_a": {
+                    "fact": "test_a.py::test_a",
+                    "classname": "test_a",
+                    "name": "test_a",
+                    "scope": "s",
+                    "recipe": "r",
+                    "revision": "v",
+                    "inputs": [],
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(manifest))
+    monkeypatch.setenv("TESTMON_V2_PROOF_URL", url)
+    monkeypatch.setenv("TMNET_API_KEY", "test-key")
+
+
+def test_unreachable_proof_api_runs_the_tests(pytester, monkeypatch):
+    pytester.makepyfile(test_a="def test_a():\n    pass")
+    # Port 9 on loopback has no listener.
+    proof_run(pytester, monkeypatch, "http://127.0.0.1:9/v2/proofs")
+    result = pytester.runpytest_inprocess("-p", "testmon.proof_events")
+    assert result.ret == pytest.ExitCode.OK
+    result.assert_outcomes(passed=1)
+
+
+def test_busy_proof_api_at_publication_does_not_fail_the_run(pytester, monkeypatch):
+    pytester.makepyfile(test_a="def test_a():\n    pass")
+    proof_run(pytester, monkeypatch, "http://127.0.0.1:9/v2/proofs")
+
+    def busy(_events, operation, _payload):
+        if operation == "plan":
+            return [{"state": "claimed", "fingerprint": "a"}]
+        raise HTTPError("url", 503, "busy", {}, None)
+
+    monkeypatch.setattr(ProofEvents, "call", busy)
+    result = pytester.runpytest_inprocess("-p", "testmon.proof_events")
+    assert result.ret == pytest.ExitCode.OK
+    result.assert_outcomes(passed=1)
+
+
+def test_late_reuse_keeps_native_dependencies(pytester, monkeypatch):
+    pytester.makepyfile(
+        lib="def value():\n    return 1",
+        test_a="from lib import value\n\ndef test_a():\n    assert value()",
+    )
+    pytester.runpytest_subprocess("--testmon").assert_outcomes(passed=1)
+    pytester.makepyfile(lib="def value():\n    return 2")
+    pytester.makeconftest(
+        """
+        from testmon.proof_events import ProofEvents
+
+        def call(events, operation, payload):
+            state = "reused" if payload.get("speculate") else "joined"
+            return [{"state": state, "fingerprint": "a"}]
+
+        ProofEvents.call = call
+        """
+    )
+    with monkeypatch.context() as proofs:
+        proof_run(pytester, proofs, "http://127.0.0.1:9/v2/proofs")
+        result = pytester.runpytest_subprocess(
+            "--testmon", "-p", "testmon.proof_events"
+        )
+        result.assert_outcomes(skipped=1)
+    # Without the proof, the changed library must still select the test.
+    pytester.runpytest_subprocess("--testmon").assert_outcomes(passed=1)
 
 
 def test_empty_execution_succeeds_only_if_every_managed_test_has_a_proof(
