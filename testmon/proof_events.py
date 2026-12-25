@@ -157,8 +157,10 @@ class ProofEvents:
                 # Preserve xdist indices, file grouping, lookahead and crash handling.
                 if not self.prioritized:
                     self.prioritized = True
+                    # Cached cases do not make a joined file independently runnable.
+                    deferred = events.joined | events.available
                     for scope, unit in list(self.workqueue.items()):
-                        if unit.keys() <= events.joined:
+                        if unit.keys() <= deferred:
                             self.workqueue.move_to_end(scope)
                 while self.workqueue:
                     scope, unit = next(iter(self.workqueue.items()))
@@ -205,7 +207,12 @@ class ProofEvents:
         if report.nodeid not in self.owned:
             return
         phases = self.phases.setdefault(report.nodeid, {})
-        phases[report.when] = report.passed and not hasattr(report, "wasxfail")
+        # A parent call can pass after an unsuccessful subtest in the same phase.
+        phases[report.when] = (
+            phases.get(report.when, True)
+            and report.passed
+            and not hasattr(report, "wasxfail")
+        )
         if report.when != "teardown":
             return
         del self.phases[report.nodeid]

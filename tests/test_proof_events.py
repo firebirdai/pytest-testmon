@@ -52,7 +52,9 @@ def test_join_does_not_block_independent_work_and_reports_after_teardown(monkeyp
     assert 'name="independent"' in calls[-1][1]["junit"]
 
 
-@pytest.mark.parametrize("outcome", ["failed_teardown", "unexpected_pass"])
+@pytest.mark.parametrize(
+    "outcome", ["failed_teardown", "unexpected_pass", "skipped_subtest"]
+)
 def test_only_clean_passes_are_published(monkeypatch, outcome):
     manifest = {"candidate": {"classname": "example", "name": "candidate"}}
     events = ProofEvents("http://localhost/v2/proofs", "test-key", manifest)
@@ -66,6 +68,11 @@ def test_only_clean_passes_are_published(monkeypatch, outcome):
     monkeypatch.setattr(events, "call", record)
     for when in ("setup", "call", "teardown"):
         report = SimpleNamespace(nodeid="candidate", when=when, passed=True)
+        if outcome == "skipped_subtest" and when == "call":
+            # A skipped subtest is followed by a passing report for its parent call.
+            events.pytest_runtest_logreport(
+                SimpleNamespace(nodeid="candidate", when="call", passed=False)
+            )
         if outcome == "failed_teardown" and when == "teardown":
             report.passed = False
         if outcome == "unexpected_pass" and when == "call":
@@ -160,7 +167,10 @@ def test_loadfile_controller_reuses_a_proof_and_publishes_worker_outcome(
     assert json.loads(receipt.read_text())["reused"] == ["test_cached.py::test_cached"]
 
 
-def test_xdist_consumes_a_live_proof_before_dispatch(pytester, monkeypatch):
+@pytest.mark.parametrize("cached_count", [0, 3])
+def test_xdist_consumes_a_live_proof_before_dispatch(
+    pytester, monkeypatch, cached_count
+):
     import json
     from pathlib import Path
     from time import monotonic, sleep
@@ -183,12 +193,14 @@ def test_xdist_consumes_a_live_proof_before_dispatch(pytester, monkeypatch):
         def test_3():
             pass
     """
+    # Three cached cases make this file the largest in xdist's initial queue.
+    names = ["test_joined"] + [f"test_cached_{i}" for i in range(cached_count)]
     pytester.makepyfile(
         test_a=independent,
         test_b=independent,
-        test_joined="def test_joined():\n    raise AssertionError('shared test ran')",
+        test_joined="\n".join(f"def {name}(): assert False" for name in names),
     )
-    node = "test_joined.py::test_joined"
+    nodes = {f"test_joined.py::{name}": name for name in names}
     manifest = pytester.path / "manifest.json"
     manifest.write_text(
         json.dumps(
@@ -196,12 +208,13 @@ def test_xdist_consumes_a_live_proof_before_dispatch(pytester, monkeypatch):
                 node: {
                     "fact": node,
                     "classname": "test_joined",
-                    "name": "test_joined",
+                    "name": name,
                     "scope": "xdist",
                     "recipe": "test",
                     "revision": "source",
                     "inputs": [],
                 }
+                for node, name in nodes.items()
             }
         )
     )
@@ -211,16 +224,22 @@ def test_xdist_consumes_a_live_proof_before_dispatch(pytester, monkeypatch):
     monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
     monkeypatch.setenv("TMNET_API_KEY", "test-key")
 
-    def plan(_events, operation, _payload):
+    def plan(_events, operation, payload):
         assert operation == "plan"
-        return [{"state": "joined", "fingerprint": "shared"}]
+        return [
+            {
+                "state": "joined" if item["name"] == "test_joined" else "reused",
+                "fingerprint": item["name"],
+            }
+            for item in payload["manifests"]
+        ]
 
     def watch(events):
         deadline = monotonic() + 5
         while not Path("worker-started").exists() and monotonic() < deadline:
             sleep(0.01)
         if Path("worker-started").exists():
-            events.notifications.put(node)
+            events.notifications.put("test_joined.py::test_joined")
             Path("proof-delivered").touch()
 
     monkeypatch.setattr(ProofEvents, "call", plan)
@@ -230,4 +249,4 @@ def test_xdist_consumes_a_live_proof_before_dispatch(pytester, monkeypatch):
     )
     assert result.ret == pytest.ExitCode.OK
     result.assert_outcomes(passed=6)
-    assert json.loads(receipt.read_text())["reused"] == [node]
+    assert json.loads(receipt.read_text())["reused"] == sorted(nodes)
