@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import SimpleQueue
-from threading import Event, Thread
+from threading import Event
 from uuid import uuid4
 
 import pytest
@@ -134,46 +134,9 @@ class ProofEvents:
 
     @pytest.hookimpl(optionalhook=True, tryfirst=True)
     def pytest_xdist_make_scheduler(self, config, log):
-        from xdist.scheduler.loadfile import LoadFileScheduling
+        from testmon.proof_scheduler import ProofLoadFileScheduling
 
-        events = self
-
-        class ProofLoadFileScheduling(LoadFileScheduling):
-            prioritized = False
-
-            def schedule(self):
-                if self.collection is None:
-                    nodeids = next(iter(self.registered_collections.values()))
-                    if all(
-                        items == nodeids
-                        for items in self.registered_collections.values()
-                    ):
-                        events.plan(nodeids)
-                        if events.joined:
-                            Thread(target=events.watch_joined, daemon=True).start()
-                super().schedule()
-
-            def _assign_work_unit(self, node):
-                # Preserve xdist indices, file grouping, lookahead and crash handling.
-                if not self.prioritized:
-                    self.prioritized = True
-                    # Cached cases do not make a joined file independently runnable.
-                    deferred = events.joined | events.available
-                    for scope, unit in list(self.workqueue.items()):
-                        if unit.keys() <= deferred:
-                            self.workqueue.move_to_end(scope)
-                while self.workqueue:
-                    scope, unit = next(iter(self.workqueue.items()))
-                    for nodeid, complete in unit.items():
-                        if not complete and events.reuse_before_dispatch(nodeid):
-                            unit[nodeid] = True
-                    if not all(unit.values()):
-                        super()._assign_work_unit(node)
-                        return
-                    del self.workqueue[scope]
-                node.shutdown()
-
-        return ProofLoadFileScheduling(config, log)
+        return ProofLoadFileScheduling(config, log, self)
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, session, config, items):

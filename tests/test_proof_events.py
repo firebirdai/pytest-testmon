@@ -250,3 +250,127 @@ def test_xdist_consumes_a_live_proof_before_dispatch(
     assert result.ret == pytest.ExitCode.OK
     result.assert_outcomes(passed=6)
     assert json.loads(receipt.read_text())["reused"] == sorted(nodes)
+
+
+def test_xdist_keeps_file_fixtures_local_and_reuses_a_late_proof(pytester, monkeypatch):
+    import json
+    from pathlib import Path
+    from time import monotonic, sleep
+
+    pytest.importorskip("xdist")
+    pytester.makepyfile(
+        test_file="""
+            from pathlib import Path
+            from time import monotonic, sleep
+            import pytest
+
+            @pytest.fixture(scope='module', autouse=True)
+            def initialized_once():
+                with Path('module-fixture').open('x') as marker:
+                    marker.write('one worker')
+
+            def test_first():
+                Path('started').touch()
+                deadline = monotonic() + 5
+                while not Path('delivered').exists() and monotonic() < deadline:
+                    sleep(0.01)
+                assert Path('delivered').exists()
+
+            def test_lookahead():
+                pass
+
+            def test_shared():
+                pytest.fail('proof arrived while this test was still undispatched')
+
+            def test_remaining():
+                pass
+        """,
+        test_other="def test_other():\n    pass",
+    )
+    node = "test_file.py::test_shared"
+    manifest = pytester.path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                node: {
+                    "fact": node,
+                    "classname": "test_file",
+                    "name": "test_shared",
+                    "scope": "xdist",
+                    "recipe": "test",
+                    "revision": "source",
+                    "inputs": [],
+                }
+            }
+        )
+    )
+    receipt = pytester.path / "receipt.json"
+    monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(manifest))
+    monkeypatch.setenv("TESTMON_V2_PROOF_RECEIPT", str(receipt))
+    monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
+    monkeypatch.setenv("TMNET_API_KEY", "test-key")
+
+    def plan(_events, operation, _payload):
+        assert operation == "plan"
+        return [{"state": "joined", "fingerprint": "shared"}]
+
+    def watch(events):
+        deadline = monotonic() + 5
+        while not Path("started").exists() and monotonic() < deadline:
+            sleep(0.01)
+        if Path("started").exists():
+            events.notifications.put(node)
+            Path("delivered").touch()
+
+    monkeypatch.setattr(ProofEvents, "call", plan)
+    monkeypatch.setattr(ProofEvents, "watch_joined", watch)
+    result = pytester.runpytest_inprocess(
+        "-p", "testmon.proof_events", "-n", "2", "--dist", "loadfile"
+    )
+    assert result.ret == pytest.ExitCode.OK
+    result.assert_outcomes(passed=4)
+    assert json.loads(receipt.read_text())["reused"] == [node]
+
+
+def test_xdist_requeues_the_unsent_file_tail_when_a_worker_crashes(
+    pytester, monkeypatch
+):
+    import json
+
+    pytest.importorskip("xdist")
+    pytester.makepyfile(
+        test_file="""
+            import os
+            from pathlib import Path
+
+            def test_crash_once():
+                if not Path('crashed').exists():
+                    Path('crashed').touch()
+                    os._exit(11)
+
+            def test_lookahead():
+                pass
+
+            def test_tail():
+                Path('tail-executed').touch()
+        """,
+    )
+    manifest = pytester.path / "manifest.json"
+    manifest.write_text(json.dumps({}))
+    monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(manifest))
+    monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
+    monkeypatch.setenv("TMNET_API_KEY", "test-key")
+
+    result = pytester.runpytest_inprocess(
+        "-p",
+        "testmon.proof_events",
+        "-n",
+        "1",
+        "--dist",
+        "loadfile",
+        "--max-worker-restart",
+        "1",
+    )
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    result.assert_outcomes(passed=3, failed=1)
+    assert (pytester.path / "tail-executed").exists()

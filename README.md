@@ -41,8 +41,9 @@ for all its workers. CI must collect the declared nodes. Use an
 explicit target and `--testmon-noselect` for that target.
 
 A result can be reused when the server has a verified certificate. This
-controller observes joined proofs in the background and can remove a test
-that has not been assigned to a worker. Files containing independent tests
+controller observes joined proofs in the background. Each file stays on one
+worker, and the controller sends only enough tests for xdist’s lookahead. A
+proof can remove a test from the file’s undispatched remainder. Files containing independent tests
 run ahead of files containing only joined tests. If a proof is still missing
 at dispatch, the worker runs the test. A controller publishes an owned result
 after setup, call and teardown pass. Serial pytest retains its speculative
