@@ -1,3 +1,6 @@
+import json
+from contextlib import contextmanager
+from http.client import IncompleteRead
 from types import SimpleNamespace
 from urllib.error import HTTPError
 
@@ -6,6 +9,57 @@ import pytest
 from testmon.proof_events import ProofEvents
 
 pytest_plugins = ("pytester",)
+
+
+def test_watch_reconnects_for_unresolved_fingerprints_without_replaying_delivery(
+    monkeypatch,
+):
+    events = ProofEvents("http://localhost/v2/proofs", "test-key", {})
+    events.joined = {"case_a", "case_b"}
+    events.fingerprints = {"case_a": "first", "case_b": "second"}
+    requests = []
+    first = b'data: {"fingerprint":"first","evidence":"accepted"}\n'
+    second = b'data: {"fingerprint":"second","evidence":"accepted"}\n'
+
+    def interrupted():
+        yield first
+        raise IncompleteRead(b"")
+
+    @contextmanager
+    def open_watch(request, *, timeout):
+        requests.append(json.loads(request.data)["fingerprints"])
+        assert len(requests) <= 2
+        if len(requests) == 1:
+            yield interrupted()
+        else:
+            yield iter((first, b"data: \xff\n", b"data: []\n", second, second))
+
+    monkeypatch.setattr("urllib.request.urlopen", open_watch)
+    events.watch_joined()
+
+    assert requests == [["first", "second"], ["second"]]
+    assert events.notifications.get_nowait() == "case_a"
+    assert events.notifications.get_nowait() == "case_b"
+    assert events.notifications.empty()
+
+
+def test_watch_does_not_retry_rejected_credentials(monkeypatch):
+    events = ProofEvents("http://localhost/v2/proofs", "test-key", {})
+    events.joined = {"case"}
+    events.fingerprints = {"case": "key"}
+    requests = []
+
+    def reject(*args, **kwargs):
+        requests.append(args)
+        assert len(requests) == 1
+        raise HTTPError(
+            "http://localhost/v2/proofs/watch", 403, "Forbidden", None, None
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", reject)
+    events.watch_joined()
+    assert len(requests) == 1
+    assert events.notifications.empty()
 
 
 def test_join_does_not_block_independent_work_and_reports_after_teardown(monkeypatch):

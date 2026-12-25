@@ -51,6 +51,11 @@ can request a backup claim for its planned fingerprint and publish the result.
 The worker does not wait for that request. Serial pytest can also request a
 speculative claim at test setup.
 
+After an interrupted watch, the controller reconnects with the fingerprints
+it still needs. The server starts each watch from current evidence, so a proof
+published during the gap can still save a test that is waiting to be dispatched.
+Repeated reports for the same fingerprint are delivered to the scheduler once.
+
 If planning is unavailable, the tests remain runnable. A failed managed test
 is reported so the server can withdraw its proof. Before returning success,
 the controller reconfirms the fingerprints it skipped. A missing, withdrawn or

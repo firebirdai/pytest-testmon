@@ -8,8 +8,10 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
+from itertools import islice
 from pathlib import Path
 from queue import SimpleQueue
+from random import uniform
 from threading import Event
 from uuid import uuid4
 
@@ -119,32 +121,47 @@ class ProofEvents:
     def watch_joined(self):
         requested = {self.fingerprints[node]: node for node in self.joined}
         pending = dict(sorted(requested.items()))
-        try:
-            while pending and not self.stop_watching.is_set():
-                # The v2 watch accepts at most 16 fingerprints in one request.
-                keys = list(pending)[:16]
-                request = self.request("watch", {"fingerprints": keys})
+        interval = 0.25
+        delay = interval
+        while pending and not self.stop_watching.is_set():
+            # Each watch starts with a fresh view of the requested fingerprints.
+            keys = list(islice(pending, 16))
+            request = self.request("watch", {"fingerprints": keys})
+            try:
                 with urllib.request.urlopen(request, timeout=7) as response:
                     for line in response:
                         if self.stop_watching.is_set():
                             return
                         if not line.startswith(b"data:"):
                             continue
-                        proof = json.loads(line[len(b"data:") :])
-                        if proof.get("evidence") and proof.get("fingerprint") in keys:
-                            node = pending.pop(proof["fingerprint"], None)
+                        try:
+                            proof = json.loads(line[len(b"data:") :])
+                        except ValueError:
+                            continue
+                        if not isinstance(proof, dict):
+                            continue
+                        key = proof.get("fingerprint")
+                        evidence = proof.get("evidence")
+                        if key in keys and isinstance(evidence, str) and evidence:
+                            node = pending.pop(key, None)
                             if node is not None:
                                 self.notifications.put(node)
-                # Rotate the current window so an unresolved fingerprint cannot starve the rest.
-                for key in keys:
-                    if key in pending:
-                        pending[key] = pending.pop(key)
-                self.stop_watching.wait(0.25)
-        except (OSError, ValueError, AttributeError):
-            log.warning(
-                "Testmon proof watch disconnected; pending tests remain runnable",
-                exc_info=True,
-            )
+            except API_ERRORS as error:
+                if isinstance(error, urllib.error.HTTPError):
+                    if error.code < 500 and error.code not in (408, 429):
+                        log.warning("Testmon proof watch was rejected: %s", error)
+                        return
+                if delay == interval:
+                    log.warning("Testmon proof watch disconnected; retrying: %s", error)
+                delay = min(delay * 2, 5)
+            else:
+                delay = interval
+            # Rotate unfinished keys even after a failed request.
+            for key in keys:
+                if key in pending:
+                    pending[key] = pending.pop(key)
+            if pending:
+                self.stop_watching.wait(uniform(delay * 0.75, delay))
 
     def reuse_before_dispatch(self, nodeid):
         while not self.notifications.empty():
