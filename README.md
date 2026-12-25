@@ -51,7 +51,10 @@ can request a backup claim for its planned fingerprint and publish the result.
 The worker does not wait for that request. Serial pytest can also request a
 speculative claim at test setup.
 
-If the proof API is down or busy, the run logs a warning and executes its tests.
-A failed managed test is reported too, so the server can withdraw its proof. Any
-job holding the project key, including pull request test code, can publish a
-proof, and the manifest producer is responsible for listing every input.
+If planning is unavailable, the tests remain runnable. A failed managed test
+is reported so the server can withdraw its proof. Before returning success,
+the controller reconfirms the fingerprints it skipped. A missing, withdrawn or
+unverifiable result fails the run, and the optional proof receipt lists those
+node IDs under `invalidated` for a targeted rerun. Any job holding the project
+key, including pull request test code, can publish a proof, and the manifest
+producer is responsible for listing every input.

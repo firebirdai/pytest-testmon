@@ -268,6 +268,36 @@ class ProofEvents:
             "certify", {"owner": self.owner, "manifest": manifest, "junit": junit}
         )
 
+    def unverified_reuse(self):
+        """Confirm consumed results after all local reports have been sent."""
+        pending = sorted(self.reused)
+        unverified = set()
+        for offset in range(0, len(pending), 64):
+            names = pending[offset : offset + 64]
+            try:
+                results = self.call(
+                    "plan",
+                    {
+                        "owner": self.owner,
+                        "manifests": [self.manifests[name] for name in names],
+                    },
+                )
+            except API_ERRORS as error:
+                log.warning("Could not confirm reused Testmon proofs: %s", error)
+                unverified.update(pending[offset:])
+                break
+            if not isinstance(results, list) or len(results) != len(names):
+                unverified.update(names)
+                continue
+            unverified.update(
+                name
+                for name, result in zip(names, results, strict=True)
+                if not isinstance(result, dict)
+                or result.get("state") != "reused"
+                or result.get("fingerprint") != self.fingerprints[name]
+            )
+        return unverified
+
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session):
         self.stop_watching.set()
@@ -279,6 +309,24 @@ class ProofEvents:
             if outcome["state"] not in ("certified", "reused"):
                 raise pytest.UsageError("A proof report was not accepted")
             self.certified.append(outcome["fingerprint"])
+        invalidated = set()
+        if session.exitstatus in (
+            pytest.ExitCode.OK,
+            pytest.ExitCode.NO_TESTS_COLLECTED,
+        ):
+            invalidated = self.unverified_reuse()
+        if invalidated:
+            self.reused.difference_update(invalidated)
+            message = (
+                f"{len(invalidated)} reused Testmon proofs could not be confirmed "
+                "at completion"
+            )
+            terminal = session.config.pluginmanager.get_plugin("terminalreporter")
+            if terminal is None:
+                log.error(message)
+            else:
+                terminal.write_line(message, red=True)
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
         if (
             session.exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
             and self.only_proofs
@@ -292,6 +340,7 @@ class ProofEvents:
                 json.dumps(
                     {
                         "reused": sorted(self.reused),
+                        "invalidated": sorted(invalidated),
                         "certified": self.certified,
                         "fingerprints": self.fingerprints,
                     },

@@ -23,6 +23,8 @@ def test_join_does_not_block_independent_work_and_reports_after_teardown(monkeyp
     def call(operation, payload):
         calls.append((operation, payload))
         if operation == "plan":
+            if payload["manifests"] == [manifest["example.py::reused"]]:
+                return [{"state": "reused", "fingerprint": "third"}]
             return [
                 {"state": "joined", "fingerprint": "first"},
                 {"state": "claimed", "fingerprint": "second"},
@@ -49,8 +51,8 @@ def test_join_does_not_block_independent_work_and_reports_after_teardown(monkeyp
             SimpleNamespace(nodeid="example.py::independent", when=when, passed=True)
         )
     events.pytest_sessionfinish(SimpleNamespace(exitstatus=0))
-    assert calls[-1][0] == "certify"
-    assert 'name="independent"' in calls[-1][1]["junit"]
+    assert [operation for operation, _ in calls] == ["plan", "certify", "plan"]
+    assert 'name="independent"' in calls[1][1]["junit"]
 
 
 @pytest.mark.parametrize(
@@ -192,7 +194,17 @@ def test_empty_execution_succeeds_only_if_every_managed_test_has_a_proof(
     receipt = tmp_path / "receipt.json"
     monkeypatch.setenv("TESTMON_V2_PROOF_RECEIPT", str(receipt))
     session = SimpleNamespace(exitstatus=pytest.ExitCode.NO_TESTS_COLLECTED)
-    events = ProofEvents("http://localhost/v2/proofs", "test-key", {})
+    manifests = {name: {"fact": name} for name in ("a", "b")}
+    events = ProofEvents("http://localhost/v2/proofs", "test-key", manifests)
+    events.fingerprints = {"a": "a", "b": "b"}
+    monkeypatch.setattr(
+        events,
+        "call",
+        lambda _op, payload: [
+            {"state": "reused", "fingerprint": item["fact"]}
+            for item in payload["manifests"]
+        ],
+    )
     events.only_proofs = True
     events.requested = {"a", "b"}
     events.reused = {"a"}
@@ -269,6 +281,70 @@ def test_loadfile_controller_reuses_a_proof_and_publishes_worker_outcome(
     assert json.loads(receipt.read_text())["reused"] == ["test_cached.py::test_cached"]
 
 
+@pytest.mark.parametrize("last_state", ["joined", "unavailable", "different"])
+@pytest.mark.parametrize("workers", [0, 2])
+def test_withdrawn_proof_cannot_leave_a_successful_run(
+    pytester, monkeypatch, last_state, workers
+):
+    import json
+
+    if workers:
+        pytest.importorskip("xdist")
+    pytester.makepyfile(
+        test_case="""
+        def test_cached():
+            raise AssertionError('the cached case ran')
+
+        def test_fresh():
+            from pathlib import Path
+            Path('fresh-ran').touch()
+        """
+    )
+    node = "test_case.py::test_cached"
+    manifest = pytester.path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                node: {
+                    "fact": node,
+                    "classname": "test_case",
+                    "name": "test_cached",
+                    "scope": "xdist",
+                    "recipe": "test",
+                    "revision": "source",
+                    "inputs": [],
+                }
+            }
+        )
+    )
+    receipt = pytester.path / "receipt.json"
+    monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(manifest))
+    monkeypatch.setenv("TESTMON_V2_PROOF_RECEIPT", str(receipt))
+    monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
+    monkeypatch.setenv("TMNET_API_KEY", "test-key")
+
+    def call(_events, operation, payload):
+        assert operation == "plan"
+        if not (pytester.path / "fresh-ran").exists():
+            return [{"state": "reused", "fingerprint": "original"}]
+        if last_state == "unavailable":
+            raise OSError("proof API unavailable")
+        if last_state == "different":
+            return [{"state": "reused", "fingerprint": "different"}]
+        return [{"state": "joined", "fingerprint": "original"}]
+
+    monkeypatch.setattr(ProofEvents, "call", call)
+    args = ["-p", "testmon.proof_events"]
+    if workers:
+        args.extend(["-n", str(workers), "--dist", "loadfile"])
+    result = pytester.runpytest_inprocess(*args)
+    result.assert_outcomes(passed=1)
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    report = json.loads(receipt.read_text())
+    assert report["reused"] == []
+    assert report["invalidated"] == [node]
+
+
 @pytest.mark.parametrize("cached_count", [0, 3])
 def test_xdist_consumes_a_live_proof_before_dispatch(
     pytester, monkeypatch, cached_count
@@ -330,7 +406,9 @@ def test_xdist_consumes_a_live_proof_before_dispatch(
         assert operation == "plan"
         return [
             {
-                "state": "joined" if item["name"] == "test_joined" else "reused",
+                "state": "joined"
+                if item["name"] == "test_joined" and not Path("worker-started").exists()
+                else "reused",
                 "fingerprint": item["name"],
             }
             for item in payload["manifests"]
@@ -414,7 +492,12 @@ def test_xdist_keeps_file_fixtures_local_and_reuses_a_late_proof(pytester, monke
 
     def plan(_events, operation, _payload):
         assert operation == "plan"
-        return [{"state": "joined", "fingerprint": "shared"}]
+        return [
+            {
+                "state": "reused" if Path("delivered").exists() else "joined",
+                "fingerprint": "shared",
+            }
+        ]
 
     def watch(events):
         deadline = monotonic() + 5
