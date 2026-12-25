@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from _pytest.junitxml import mangle_test_address
 
 
 class ProofEvents:
@@ -48,6 +49,15 @@ class ProofEvents:
             raise pytest.UsageError(
                 f"Managed proof tests were not collected: {sorted(missing)[0]}"
             )
+        # Bind both reuse and publication to the actual collected test.
+        for node, manifest in self.manifests.items():
+            *parents, name = mangle_test_address(node)
+            if (
+                manifest["fact"] != node
+                or manifest["classname"] != ".".join(parents)
+                or manifest["name"] != name
+            ):
+                raise pytest.UsageError(f"Proof identity does not match {node}")
         requested = [item.nodeid for item in items if item.nodeid in self.manifests]
         for offset in range(0, len(requested), 64):
             names = requested[offset : offset + 64]
@@ -100,7 +110,7 @@ class ProofEvents:
         if report.nodeid not in self.owned:
             return
         phases = self.phases.setdefault(report.nodeid, {})
-        phases[report.when] = report.passed and not getattr(report, "wasxfail", False)
+        phases[report.when] = report.passed and not hasattr(report, "wasxfail")
         if report.when != "teardown":
             return
         del self.phases[report.nodeid]

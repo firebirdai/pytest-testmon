@@ -34,7 +34,8 @@ The existing native Testmon protocol stays enabled. On a runner that has the
 reviewed v2 server deployment, load `-p testmon.proof_events` and set
 `TESTMON_V2_PROOF_URL`, `TESTMON_V2_PROOF_MANIFEST`, and the existing
 `TMNET_API_KEY`. The manifest maps exact pytest node IDs to their full proof
-input declarations. This pilot supports a single pytest controller without
+input declarations. Each fact must equal its node ID and its classname and name
+must match the pytest JUnit identity. This pilot supports a single pytest controller without
 xdist. CI must collect the declared nodes when invoking this pilot. Use an
 explicit target and `--testmon-noselect` for that target.
 
