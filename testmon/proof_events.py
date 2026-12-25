@@ -309,11 +309,14 @@ class ProofEvents:
             if outcome["state"] not in ("certified", "reused"):
                 raise pytest.UsageError("A proof report was not accepted")
             self.certified.append(outcome["fingerprint"])
+        fully_reused = (
+            session.exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
+            and self.only_proofs
+            and self.requested
+            and self.requested <= self.reused
+        )
         invalidated = set()
-        if session.exitstatus in (
-            pytest.ExitCode.OK,
-            pytest.ExitCode.NO_TESTS_COLLECTED,
-        ):
+        if session.exitstatus == pytest.ExitCode.OK or fully_reused:
             invalidated = self.unverified_reuse()
         if invalidated:
             self.reused.difference_update(invalidated)
@@ -327,12 +330,7 @@ class ProofEvents:
             else:
                 terminal.write_line(message, red=True)
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
-        if (
-            session.exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
-            and self.only_proofs
-            and self.requested
-            and self.requested <= self.reused
-        ):
+        elif fully_reused:
             session.exitstatus = pytest.ExitCode.OK
         receipt = os.environ.get("TESTMON_V2_PROOF_RECEIPT")
         if receipt:
@@ -350,7 +348,30 @@ class ProofEvents:
             )
 
 
+class RepairSelection:
+    def __init__(self, nodeids):
+        self.nodeids = set(nodeids)
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_collection_modifyitems(self, config, items):
+        missing = self.nodeids.difference(item.nodeid for item in items)
+        if missing:
+            raise pytest.UsageError(
+                f"Proof repair could not collect {sorted(missing)[0]}"
+            )
+        removed = [item for item in items if item.nodeid not in self.nodeids]
+        if removed:
+            config.hook.pytest_deselected(items=removed)
+            items[:] = [item for item in items if item.nodeid in self.nodeids]
+
+
 def pytest_configure(config):
+    repair = os.environ.get("TESTMON_V2_PROOF_REPAIR")
+    if repair:
+        nodeids = json.loads(repair)
+        config.args[:] = nodeids
+        config.pluginmanager.register(RepairSelection(nodeids))
+        return
     path = os.environ.get("TESTMON_V2_PROOF_MANIFEST")
     if not path or hasattr(config, "workerinput"):
         return

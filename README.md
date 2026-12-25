@@ -55,6 +55,16 @@ If planning is unavailable, the tests remain runnable. A failed managed test
 is reported so the server can withdraw its proof. Before returning success,
 the controller reconfirms the fingerprints it skipped. A missing, withdrawn or
 unverifiable result fails the run, and the optional proof receipt lists those
-node IDs under `invalidated` for a targeted rerun. Any job holding the project
-key, including pull request test code, can publish a proof, and the manifest
-producer is responsible for listing every input.
+node IDs under `invalidated`.
+
+The trial can use `python -m testmon.proof_runner --junit results.xml --` followed
+by its normal pytest options and targets. The launcher loads the proof plugin
+and, if this was the sole reason for failure, runs only the invalidated tests
+with the original pytest options and shared reuse disabled. The final JUnit
+includes the original results and the rerun. A skipped or missing rerun cannot
+turn the command green. Successful reruns also appear under `repaired` in the
+optional receipt. The rerun leaves native Testmon history alone because it
+collects only the requested nodes.
+
+Any job holding the project key, including pull request test code, can publish
+a proof. The manifest producer is responsible for listing every input.
