@@ -1,3 +1,4 @@
+from pathlib import Path
 import hashlib
 import os
 import random
@@ -22,6 +23,7 @@ from coverage import Coverage, CoverageData
 from coverage.exceptions import CoverageException
 
 from testmon import db
+from testmon.file_inputs import FILE_INPUT_PREFIX, file_identity
 from testmon import TESTMON_VERSION as TM_CLIENT_VERSION
 from testmon.common import (
     get_logger,
@@ -151,6 +153,10 @@ def should_include(cov, filename):
 def collect_mhashes(source_tree, new_changed_file_data):
     files_mhashes = {}
     for filename in new_changed_file_data:
+        if filename.startswith(FILE_INPUT_PREFIX):
+            # An explicit file uses its whole identity, never a Python block match.
+            files_mhashes[filename] = None
+            continue
         module = source_tree.get_file(filename)
         files_mhashes[filename] = module.method_checksums if module else None
     return files_mhashes
@@ -387,6 +393,16 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes
             deps_n_outcomes: DepsNOutcomes = {"deps": []}
 
             for filename, covered in nodes_files_lines[context].items():
+                if filename.startswith(FILE_INPUT_PREFIX):
+                    deps_n_outcomes["deps"].append(
+                        {
+                            "filename": filename,
+                            "mtime": None,
+                            "fsha": covered,
+                            "method_checksums": [],
+                        }
+                    )
+                    continue
                 if os.path.exists(os.path.join(self.rootdir, filename)):
                     module = self.source_tree.get_file(filename)
                     fingerprint = create_fingerprint(module, covered)
@@ -445,7 +461,13 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes
 
     def _determine_stable(self):
         files_fshas = {}
+        root = Path(self.rootdir).resolve()
         for filename in self.files_of_interest:
+            if filename.startswith(FILE_INPUT_PREFIX):
+                identity = file_identity(root, filename)
+                if identity is not None:
+                    files_fshas[filename] = identity
+                continue
             module = self.source_tree.get_file(filename)
             if module:
                 files_fshas[filename] = module.fs_fsha
@@ -576,6 +598,7 @@ class TestmonCollector:
         if testmon_labels is None:
             testmon_labels = {"singleprocess"}
         self.rootdir = rootdir
+        self.input_root = Path(rootdir).resolve()
         self.testmon_labels = testmon_labels
         self.cov: Coverage = None
         self.sub_cov_file = None
@@ -583,6 +606,7 @@ class TestmonCollector:
         self._test_name = None
         self._next_test_name = None
         self.batched_test_names = set()
+        self.file_inputs: dict[str, dict[str, str | None]] = {}
         self.check_stack = []
         self.is_started = False
         self._interrupted_at = None
@@ -702,6 +726,9 @@ class TestmonCollector:
             self.cov.erase()
             self.cov.start()
             self.batched_test_names = set()
+            for name, covered in nodes_files_lines.items():
+                covered.update(self.file_inputs.get(name, {}))
+            self.file_inputs.clear()
         return nodes_files_lines
 
     def get_nodes_files_lines(self, dont_include):

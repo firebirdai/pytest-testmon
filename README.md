@@ -73,3 +73,20 @@ collects only the requested nodes.
 
 Any job holding the project key, including pull request test code, can publish
 a proof. The manifest producer is responsible for listing every input.
+
+### Track a file read outside Python coverage
+
+Tests on the Firebird client can import the following reader to include a
+repository file in the current test's selection inputs:
+
+```python
+from testmon.file_inputs import read_text
+
+workflow = read_text(".github/workflows/ci.yml")
+```
+
+Testmon records the file's bytes and checks them on the next run. A file that
+was missing is treated as a different input from an empty file. Reads outside
+the checkout and reads that return different content within a test keep that
+test eligible to run. This reader covers the file it reads. Directory discovery
+and reads by subprocesses still need their own input tracking.

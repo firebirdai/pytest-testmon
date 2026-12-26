@@ -30,6 +30,7 @@ from testmon.testmon_core import (
     timeout_transport,
 )
 from testmon import configure
+from testmon.file_inputs import active_files
 from testmon.common import get_logger, get_system_packages
 
 SURVEY_NOTIFICATION_INTERVAL = timedelta(days=28)
@@ -418,9 +419,18 @@ class TestmonCollect:
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_protocol(self, item, nextitem):  # pylint: disable=unused-argument
         self.testmon.start_testmon(item.nodeid, nextitem.nodeid if nextitem else None)
-        result = yield
-        if result.excinfo and issubclass(result.excinfo[0], BaseException):
-            self.testmon.discard_current()
+        token = active_files.set(
+            (
+                self.testmon.input_root,
+                self.testmon.file_inputs.setdefault(item.nodeid, {}),
+            )
+        )
+        try:
+            result = yield
+            if result.excinfo and issubclass(result.excinfo[0], BaseException):
+                self.testmon.discard_current()
+        finally:
+            active_files.reset(token)
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(self, item, call):  # pylint: disable=unused-argument
