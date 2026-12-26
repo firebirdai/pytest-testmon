@@ -368,7 +368,7 @@ class DB:  # pylint: disable=too-many-public-methods
                 CREATE INDEX changed_files_fshas_mcall ON changed_files_fshas (exec_id, filename, fsha);
 
                 CREATE TEMPORARY TABLE changed_files_mhashes (exec_id INTEGER, filename TEXT, mhashes BLOB);
-                CREATE INDEX changed_files_mhashes_eid ON changed_files_mhashes (exec_id);
+                CREATE INDEX changed_files_mhashes_lookup ON changed_files_mhashes (exec_id, filename);
         """
 
     def _create_file_fp_statement(self) -> str:
