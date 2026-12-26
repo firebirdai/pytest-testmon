@@ -3,16 +3,19 @@
 import json
 import logging
 import os
+import subprocess
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
+from collections import defaultdict
 from http.client import HTTPException
 from itertools import islice
 from pathlib import Path
 from queue import SimpleQueue
 from random import uniform
 from threading import Event
+from time import perf_counter
 from uuid import uuid4
 
 import pytest
@@ -25,17 +28,80 @@ log = logging.getLogger(__name__)
 API_ERRORS = (OSError, HTTPException, ValueError)
 
 
+def checkout_matches(root: Path, revision: str) -> bool:
+    try:
+        git = ["git", "-C", str(root)]
+        current = subprocess.check_output(
+            [*git, "rev-parse", "--verify", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        ).strip()
+        return (
+            current == revision
+            and subprocess.run(
+                [*git, "diff", "--quiet", "--no-ext-diff", "HEAD", "--"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=10,
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+class SharedFixtureReports:
+    def __init__(self):
+        self.active = {}
+        self.closed = []
+
+    def pytest_fixture_post_finalizer(self, fixturedef):
+        if identity := self.active.pop(fixturedef, None):
+            self.closed.append(identity)
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_makereport(self, item, call):
+        outcome = yield
+        # xdist carries custom report attributes back to the proof publisher.
+        report = outcome.get_result()
+        if call.when != "teardown":
+            request = getattr(item, "_request", None)
+            fixtures = getattr(request, "_fixture_defs", {})
+            identities = []
+            for fixture in fixtures.values():
+                if fixture.scope != "function":
+                    if fixture.cached_result is None:
+                        # A fixture lifetime we could not observe must not release proofs.
+                        identities.append(uuid4().hex)
+                    else:
+                        if fixture not in self.active:
+                            self.active[fixture] = uuid4().hex
+                        identities.append(self.active[fixture])
+            if identities:
+                report.testmon_required_fixtures = identities
+        if self.closed:
+            report.testmon_closed_fixtures, self.closed = self.closed, []
+
+
 class ProofEvents:
-    def __init__(self, endpoint, key, manifest):
+    def __init__(self, endpoint, key, manifest, *, published=False, ci_checkout=None):
         self.endpoint = endpoint.rstrip("/")
         self.key = key
         self.manifests = manifest
+        self.published = published
+        self.ci_checkout = ci_checkout
         self.owner = uuid4().hex
         self.owned = set()
         self.joined = set()
         self.reused = set()
         self.phases = {}
         self.reports = []
+        self.test_fixtures = defaultdict(set)
+        self.fixture_outcomes = {}
+        self.pending_fixtures = {}
+        self.fixture_waiters = defaultdict(set)
         self.failed = set()
         self.withdrawals = []
         self.unavailable = False
@@ -45,6 +111,8 @@ class ProofEvents:
         self.certified = []
         self.fingerprints = {}
         self.available = set()
+        self.initial_lookup_hits = set()
+        self.initial_lookup_seconds = 0.0
         self.notifications = SimpleQueue()
         self.stop_watching = Event()
 
@@ -74,7 +142,18 @@ class ProofEvents:
             log.warning("Testmon proof %s failed; running tests: %s", operation, error)
             return None
 
-    def plan(self, nodeids):
+    def decisions(self, names, call):
+        payload = {"manifests": [self.manifests[name] for name in names]}
+        if self.published:
+            return call("lookup", payload)
+        return call("plan", dict(payload, owner=self.owner))
+
+    def decision_state(self, result):
+        if self.published:
+            return "reused" if result.get("evidence") else "joined"
+        return result.get("state")
+
+    def plan(self, nodeids, *, before_lookup=None):
         collected = set(nodeids)
         self.requested = self.manifests.keys() & collected
         self.only_proofs = bool(collected) and collected <= self.manifests.keys()
@@ -93,30 +172,45 @@ class ProofEvents:
             ):
                 raise pytest.UsageError(f"Proof identity does not match {node}")
         requested = [node for node in nodeids if node in self.manifests]
+        if self.ci_checkout is not None and requested:
+            _, revision = self.ci_checkout
+            if checkout_matches(*self.ci_checkout):
+                eligible = [
+                    node
+                    for node in requested
+                    if self.manifests[node]["revision"] == revision
+                ]
+            else:
+                eligible = []
+            if len(eligible) != len(requested):
+                log.warning(
+                    "Running %d managed tests without proofs because the CI checkout did not match",
+                    len(requested) - len(eligible),
+                )
+            requested = eligible
+        if requested and before_lookup is not None:
+            before_lookup()
+        started = perf_counter()
         for offset in range(0, len(requested), 64):
             names = requested[offset : offset + 64]
-            results = self.try_call(
-                "plan",
-                {
-                    "owner": self.owner,
-                    "manifests": [self.manifests[name] for name in names],
-                },
-            )
+            results = self.decisions(names, self.try_call)
             if results is None:
                 continue
             if len(results) != len(names):
                 raise pytest.UsageError("Incomplete proof plan")
             for name, decision in zip(names, results, strict=True):
-                state = decision["state"]
+                state = self.decision_state(decision)
                 self.fingerprints[name] = decision["fingerprint"]
                 if state == "reused":
                     self.available.add(name)
+                    self.initial_lookup_hits.add(name)
                 elif state == "claimed":
                     self.owned.add(name)
                 elif state == "joined":
                     self.joined.add(name)
                 else:
                     raise pytest.UsageError(f"Unexpected proof status: {state}")
+        self.initial_lookup_seconds = perf_counter() - started
 
     def watch_joined(self):
         requested = {self.fingerprints[node]: node for node in self.joined}
@@ -126,7 +220,10 @@ class ProofEvents:
         while pending and not self.stop_watching.is_set():
             # Each watch starts with a fresh view of the requested fingerprints.
             keys = list(islice(pending, 16))
-            request = self.request("watch", {"fingerprints": keys})
+            payload = {"fingerprints": keys}
+            if self.published:
+                payload["published"] = True
+            request = self.request("watch", payload)
             try:
                 with urllib.request.urlopen(request, timeout=7) as response:
                     for line in response:
@@ -189,7 +286,7 @@ class ProofEvents:
         ]
 
     def pytest_runtest_setup(self, item):
-        if item.nodeid not in self.joined:
+        if self.published or item.nodeid not in self.joined:
             return
         results = self.try_call(
             "plan",
@@ -218,8 +315,25 @@ class ProofEvents:
                 del nodes[nodeid]
 
     def pytest_runtest_logreport(self, report):
+        for fixture in getattr(report, "testmon_closed_fixtures", ()):
+            # The hook fires even when a finalizer raises. The phase verdict is authoritative.
+            passed = report.passed and not hasattr(report, "wasxfail")
+            self.fixture_outcomes[fixture] = passed
+            for nodeid in self.fixture_waiters.pop(fixture, ()):
+                waiting = self.pending_fixtures.get(nodeid)
+                if waiting is None:
+                    continue
+                if passed:
+                    waiting.discard(fixture)
+                    if not waiting:
+                        self.publish(self.reports, nodeid)
+                        del self.pending_fixtures[nodeid]
+                else:
+                    del self.pending_fixtures[nodeid]
         if report.nodeid not in self.manifests:
             return
+        if required := getattr(report, "testmon_required_fixtures", ()):
+            self.test_fixtures[report.nodeid].update(required)
         if getattr(report, "failed", False):
             self.failed.add(report.nodeid)
         phases = self.phases.setdefault(report.nodeid, {})
@@ -232,15 +346,26 @@ class ProofEvents:
         if report.when != "teardown":
             return
         del self.phases[report.nodeid]
+        fixtures = self.test_fixtures.pop(report.nodeid, ())
         if report.nodeid in self.failed:
             # Any runner's failure withdraws the proof, whether or not it owns it.
             self.publish(self.withdrawals, report.nodeid, failed=True)
         elif (report.nodeid in self.owned or report.nodeid in self.joined) and all(
             phases.get(phase) for phase in ("setup", "call", "teardown")
         ):
-            self.publish(self.reports, report.nodeid)
+            if any(self.fixture_outcomes.get(fixture) is False for fixture in fixtures):
+                return
+            waiting = set(fixtures).difference(self.fixture_outcomes)
+            if waiting:
+                self.pending_fixtures[report.nodeid] = waiting
+                for fixture in waiting:
+                    self.fixture_waiters[fixture].add(report.nodeid)
+            else:
+                self.publish(self.reports, report.nodeid)
 
     def publish(self, futures, nodeid, failed=False):
+        if self.published:
+            return
         manifest = self.manifests[nodeid]
         suite = ET.Element("testsuite", {"tests": "1"})
         case = ET.SubElement(
@@ -287,18 +412,18 @@ class ProofEvents:
 
     def unverified_reuse(self):
         """Confirm consumed results after all local reports have been sent."""
+        if (
+            self.reused
+            and self.ci_checkout is not None
+            and not checkout_matches(*self.ci_checkout)
+        ):
+            return self.reused.copy()
         pending = sorted(self.reused)
         unverified = set()
         for offset in range(0, len(pending), 64):
             names = pending[offset : offset + 64]
             try:
-                results = self.call(
-                    "plan",
-                    {
-                        "owner": self.owner,
-                        "manifests": [self.manifests[name] for name in names],
-                    },
-                )
+                results = self.decisions(names, self.call)
             except API_ERRORS as error:
                 log.warning("Could not confirm reused Testmon proofs: %s", error)
                 unverified.update(pending[offset:])
@@ -310,7 +435,7 @@ class ProofEvents:
                 name
                 for name, result in zip(names, results, strict=True)
                 if not isinstance(result, dict)
-                or result.get("state") != "reused"
+                or self.decision_state(result) != "reused"
                 or result.get("fingerprint") != self.fingerprints[name]
             )
         return unverified
@@ -351,10 +476,16 @@ class ProofEvents:
             session.exitstatus = pytest.ExitCode.OK
         receipt = os.environ.get("TESTMON_V2_PROOF_RECEIPT")
         if receipt:
+            initial_reuse = len(self.reused & self.initial_lookup_hits)
             Path(receipt).write_text(
                 json.dumps(
                     {
                         "reused": sorted(self.reused),
+                        "initial_lookup_seconds": self.initial_lookup_seconds,
+                        "dispatch_reuse": {
+                            "initial_lookup": initial_reuse,
+                            "after_lookup": len(self.reused) - initial_reuse,
+                        },
                         "invalidated": sorted(invalidated),
                         "certified": self.certified,
                         "fingerprints": self.fingerprints,
@@ -390,7 +521,12 @@ def pytest_configure(config):
         config.pluginmanager.register(RepairSelection(nodeids))
         return
     path = os.environ.get("TESTMON_V2_PROOF_MANIFEST")
-    if not path or hasattr(config, "workerinput"):
+    if not path:
+        return
+    source = os.environ.get("TESTMON_V2_PROOF_SOURCE", "project")
+    if source == "project":
+        config.pluginmanager.register(SharedFixtureReports())
+    if hasattr(config, "workerinput"):
         return
     if getattr(config.option, "numprocesses", 0) and config.option.dist != "loadfile":
         raise pytest.UsageError(
@@ -398,6 +534,8 @@ def pytest_configure(config):
         )
     endpoint = os.environ.get("TESTMON_V2_PROOF_URL")
     key = os.environ.get("TMNET_API_KEY")
+    if source not in {"project", "published"}:
+        raise pytest.UsageError("Invalid Testmon proof source")
     if not endpoint or not key:
         raise pytest.UsageError(
             "The v2 proof API URL and the Testmon project key are required"
@@ -414,6 +552,20 @@ def pytest_configure(config):
             raise ValueError("expected manifests keyed by pytest node ID")
     except (OSError, ValueError) as error:
         raise pytest.UsageError(f"Invalid v2 proof manifest: {error}") from error
+    ci_checkout = None
+    if (
+        source == "published"
+        and os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("TESTMON_BACKEND") == "net"
+    ):
+        ci_checkout = (config.rootpath, os.environ.get("GITHUB_SHA", ""))
     config.pluginmanager.register(
-        ProofEvents(endpoint, key, manifest), "testmon-v2-proof-events"
+        ProofEvents(
+            endpoint,
+            key,
+            manifest,
+            published=source == "published",
+            ci_checkout=ci_checkout,
+        ),
+        "testmon-v2-proof-events",
     )

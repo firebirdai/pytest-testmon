@@ -39,3 +39,42 @@ def test_exact_file_and_missing_input_selection(pytester, workers):
     pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(failed=1)
     (pytester.path / "override.yaml").unlink()
     pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(passed=1)
+
+
+@pytest.mark.parametrize("workers", [(), ("-n", "16", "--dist", "loadfile")])
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_cached_module_fixture_inputs_select_all_consumers(pytester, workers, dynamic):
+    values = pytester.path / "shared.yaml"
+    values.write_text("runner: enigma\n")
+    fixture = """
+        import pytest
+        from testmon.file_inputs import read_text
+
+        @pytest.fixture(scope="module")
+        def loaded_runner():
+            return read_text("shared.yaml").strip()
+
+        @pytest.fixture(scope="module")
+        def runner_name(loaded_runner):
+            return loaded_runner.split(": ", 1)[1]
+    """
+    if dynamic:
+        fixture = fixture.replace(
+            "def runner_name(loaded_runner):",
+            'def runner_name(request):\n            loaded_runner = request.getfixturevalue("loaded_runner")',
+        )
+    pytester.makeconftest(fixture)
+    pytester.makepyfile(
+        test_runners="""
+            def test_first(runner_name):
+                assert runner_name == "enigma"
+
+            def test_second(runner_name):
+                assert runner_name.startswith("enig")
+        """,
+        test_independent="def test_independent(): pass",
+    )
+    pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(passed=3)
+    pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(passed=0)
+    values.write_text("runner: wrong\n")
+    pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(failed=2)

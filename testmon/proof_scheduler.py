@@ -1,6 +1,7 @@
 """Incremental dispatch for the proof-aware xdist loadfile scheduler."""
 
 from collections import deque
+from hashlib import sha256
 from threading import Thread
 from typing import TYPE_CHECKING
 
@@ -23,6 +24,7 @@ class ProofLoadFileScheduling(LoadFileScheduling):
         self._unassigned: deque[tuple[str, deque[str]]] = deque()
         self._remainder: dict[WorkerController, tuple[str, deque[str]]] = {}
         self._indices: dict[str, int] = {}
+        self._priming_workers = False
 
     @property
     def tests_finished(self) -> bool:
@@ -37,28 +39,65 @@ class ProofLoadFileScheduling(LoadFileScheduling):
             if not self._check_nodes_have_same_collection():
                 return
             self.collection = list(next(iter(self.registered_collections.values())))
-            self.events.plan(self.collection)
             self._indices = {
                 nodeid: index for index, nodeid in enumerate(self.collection)
             }
             groups: dict[str, deque[str]] = {}
             for nodeid in self.collection:
                 groups.setdefault(self._split_scope(nodeid), deque()).append(nodeid)
-            ordered = sorted(
-                groups.items(),
-                key=lambda group: (
-                    all(
-                        node in self.events.joined or node in self.events.available
-                        for node in group[1]
-                    ),
-                    -len(group[1]) if self.config.option.loadscopereorder else 0,
-                ),
-            )
-            self._unassigned.extend(ordered)
+            if self.events.published and self.config.option.loadscopereorder:
+                self.events.plan(
+                    self.collection,
+                    before_lookup=lambda: self._start_independent_files(groups),
+                )
+            else:
+                self.events.plan(self.collection)
+            self._unassigned.extend(self._order_file_groups(groups))
             if self.events.joined:
                 Thread(target=self.events.watch_joined, daemon=True).start()
         for node in self.nodes:
             self._reschedule(node)
+
+    def _start_independent_files(self, groups: dict[str, deque[str]]) -> None:
+        independent = {
+            scope: cases
+            for scope, cases in groups.items()
+            if self.events.requested.isdisjoint(cases)
+        }
+        if not independent:
+            return
+        for scope in independent:
+            del groups[scope]
+        self._unassigned.extend(self._order_file_groups(independent))
+        self._priming_workers = True
+        try:
+            for worker in self.nodes:
+                self._reschedule(worker)
+        finally:
+            self._priming_workers = False
+
+    def _order_file_groups(
+        self, groups: dict[str, deque[str]]
+    ) -> list[tuple[str, deque[str]]]:
+        def priority(
+            group: tuple[str, deque[str]],
+        ) -> tuple[bool, int, bool, int, bytes]:
+            scope, cases = group
+            awaiting_proofs = all(
+                node in self.events.joined or node in self.events.available
+                for node in cases
+            )
+            if not self.config.option.loadscopereorder:
+                return awaiting_proofs, 0, False, 0, b""
+            count = len(cases)
+            managed = all(node in self.events.requested for node in cases)
+            if managed:
+                # A fresh per-run order spreads duplicate work among similarly sized files.
+                order = sha256(f"{self.events.owner}:{scope}".encode()).digest()
+                return awaiting_proofs, -count.bit_length(), True, 0, order
+            return awaiting_proofs, -count.bit_length(), False, -count, b""
+
+        return sorted(groups.items(), key=priority)
 
     def _reschedule(self, node: WorkerController) -> None:
         if node.shutting_down or node not in self.registered_collections:
@@ -82,7 +121,11 @@ class ProofLoadFileScheduling(LoadFileScheduling):
             slots -= 1
         if indices:
             node.send_runtest_some(indices)
-        if node not in self._remainder and not self._unassigned:
+        if (
+            not self._priming_workers
+            and node not in self._remainder
+            and not self._unassigned
+        ):
             # A shutdown marker supplies lookahead for the worker's final item.
             node.shutdown()
 

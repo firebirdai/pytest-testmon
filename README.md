@@ -43,10 +43,14 @@ explicit target and `--testmon-noselect` for that target.
 A result can be reused when the server has a verified certificate. This
 controller observes joined proofs in the background. Each file stays on one
 worker, and the controller sends only enough tests for xdist’s lookahead. A
-proof can remove a test from the file’s undispatched remainder. Files containing independent tests
-run ahead of files containing only joined tests. If a proof is still missing
-at dispatch, the worker runs the test. A controller publishes an owned result
-after setup, call and teardown pass. After a joined test passes, the publisher
+proof can remove a test from the file’s undispatched remainder. Files containing
+independent tests run ahead of files containing only joined tests. When xdist
+reorders files, each controller shuffles similarly sized files that are fully
+covered by its proof manifest. Overlapping runs can then cover different files
+first. If a proof is still missing at dispatch, the worker runs the test. A
+controller publishes an owned result after setup, call, and teardown pass
+and every shared fixture used by the test has closed successfully.
+After a joined test passes, the publisher
 can request a backup claim for its planned fingerprint and publish the result.
 The worker does not wait for that request. Serial pytest can also request a
 speculative claim at test setup.
@@ -66,13 +70,18 @@ The trial can use `python -m testmon.proof_runner --junit results.xml --` follow
 by its normal pytest options and targets. The launcher loads the proof plugin
 and, if this was the sole reason for failure, runs only the invalidated tests
 with the original pytest options and shared reuse disabled. The final JUnit
-includes the original results and the rerun. A skipped or missing rerun cannot
-turn the command green. Successful reruns also appear under `repaired` in the
+includes the original results and the rerun. A skipped or missing rerun, or a
+failure elsewhere in the combined report, keeps the command red.
+Successful reruns also appear under `repaired` in the
 optional receipt. The rerun leaves native Testmon history alone because it
 collects only the requested nodes.
 
-Any job holding the project key, including pull request test code, can publish
-a proof. The manifest producer is responsible for listing every input.
+For ordinary PR consumers using a linked publisher project, set
+`TESTMON_V2_PROOF_SOURCE=published`. This uses the existing Testmon project key
+for lookup and watching, and sends no claim or certification requests. The
+publisher keeps its own key. The manifest producer is responsible for listing
+every input. The runner logs `ci_testmon_proof_usage` with counts for initial
+reuse, later reuse, invalidations, repairs, and the final exit code.
 
 ### Track a file read outside Python coverage
 

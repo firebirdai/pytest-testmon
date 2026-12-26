@@ -1,4 +1,5 @@
 import json
+from collections import deque
 from contextlib import contextmanager
 from http.client import IncompleteRead
 from types import SimpleNamespace
@@ -9,6 +10,319 @@ import pytest
 from testmon.proof_events import ProofEvents
 
 pytest_plugins = ("pytester",)
+
+
+def test_proof_file_order_spreads_equal_sized_work_without_moving_fixture_groups():
+    pytest.importorskip("xdist")
+    from testmon.proof_scheduler import ProofLoadFileScheduling
+
+    def tests(filename, count):
+        return deque(f"{filename}::test_{index}" for index in range(count))
+
+    files = {
+        **{f"test_proof_{i}.py": tests(f"test_proof_{i}.py", 2) for i in range(12)},
+        "test_independent.py": tests("test_independent.py", 2),
+        "test_large.py": tests("test_large.py", 8),
+    }
+    managed = {
+        case
+        for filename, cases in files.items()
+        if "proof_" in filename
+        for case in cases
+    }
+    scheduler = object.__new__(ProofLoadFileScheduling)
+    scheduler.config = SimpleNamespace(option=SimpleNamespace(loadscopereorder=True))
+    scheduler.events = SimpleNamespace(
+        owner="first-run", requested=managed, joined=set(), available=set()
+    )
+    first_order = scheduler._order_file_groups(files)
+    assert scheduler._order_file_groups(files) == first_order
+    assert [scope for scope, _ in first_order[:2]] == [
+        "test_large.py",
+        "test_independent.py",
+    ]
+    scheduler.events.owner = "second-run"
+    second_order = scheduler._order_file_groups(files)
+    assert second_order != first_order
+    assert dict(second_order) == dict(first_order) == files
+    scheduler.config.option.loadscopereorder = False
+    assert scheduler._order_file_groups(files) == list(files.items())
+    scheduler.config.option.loadscopereorder = True
+    scheduler.events.requested = set()
+    assert [scope for scope, _ in scheduler._order_file_groups(files)] == [
+        "test_large.py",
+        *[scope for scope in files if scope != "test_large.py"],
+    ]
+
+
+def test_published_read_does_not_claim_or_certify_and_rechecks_reuse(monkeypatch):
+    node = "example.py::case"
+    manifest = {"fact": node, "classname": "example", "name": "case"}
+    events = ProofEvents(
+        "http://localhost/v2/proofs", "test-key", {node: manifest}, published=True
+    )
+    requests = []
+
+    def call(operation, payload):
+        requests.append((operation, payload))
+        evidence = "pass" if len(requests) == 1 else None
+        return [{"fingerprint": "matching-fingerprint", "evidence": evidence}]
+
+    monkeypatch.setattr(events, "call", call)
+    events.plan([node])
+    assert node in events.available
+    assert not events.owned
+    assert events.reuse_before_dispatch(node)
+    events.publish([], node, failed=True)
+    assert events.unverified_reuse() == {node}
+    assert requests == [("lookup", {"manifests": [manifest]})] * 2
+
+
+def test_published_serial_consumer_does_not_claim_a_missing_result(monkeypatch):
+    node = "example.py::case"
+    manifest = {"fact": node, "classname": "example", "name": "case"}
+    events = ProofEvents(
+        "http://localhost/v2/proofs", "test-key", {node: manifest}, published=True
+    )
+    requests = []
+
+    def call(operation, payload):
+        requests.append(operation)
+        if operation == "plan":
+            return [{"fingerprint": "matching-fingerprint", "state": "claimed"}]
+        return [{"fingerprint": "matching-fingerprint", "evidence": None}]
+
+    monkeypatch.setattr(events, "call", call)
+    events.plan([node])
+    assert node in events.joined
+    events.pytest_runtest_setup(SimpleNamespace(nodeid=node))
+    assert requests == ["lookup"]
+
+
+@pytest.mark.parametrize("workers", [(), ("-n", "16", "--dist", "loadfile")])
+@pytest.mark.parametrize("verified", [False, True])
+def test_managed_cases_survive_warm_native_selection(
+    pytester, monkeypatch, workers, verified
+):
+    pytester.makepyfile(
+        test_managed="""
+            from pathlib import Path
+
+            def test_managed():
+                assert not Path("failing-input").exists()
+
+            def test_unmanaged_in_same_file():
+                pass
+        """,
+        test_unrelated="def test_unrelated(): pass",
+    )
+    pytester.runpytest_inprocess("--testmon", *workers).assert_outcomes(passed=3)
+    pytester.runpytest_inprocess("--testmon", *workers).assert_outcomes(passed=0)
+
+    node = "test_managed.py::test_managed"
+    spec = {
+        "fact": node,
+        "classname": "test_managed",
+        "name": "test_managed",
+        "scope": "warm-native",
+        "recipe": "test",
+        "revision": "test",
+        "inputs": [],
+    }
+    path = pytester.path / "manifest.json"
+    path.write_text(json.dumps({node: spec}))
+    if not verified:
+        (pytester.path / "failing-input").touch()
+    monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(path))
+    monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
+    monkeypatch.setenv("TESTMON_V2_PROOF_SOURCE", "published")
+    monkeypatch.setenv("TMNET_API_KEY", "test-key")
+    requests = []
+
+    def call(_events, operation, payload):
+        requests.append(operation)
+        assert operation == "lookup" and payload["manifests"] == [spec]
+        return [
+            {"fingerprint": "managed", "evidence": "verified" if verified else None}
+        ]
+
+    monkeypatch.setattr(ProofEvents, "call", call)
+    result = pytester.runpytest_inprocess(
+        "--testmon", "-p", "testmon.proof_events", *workers
+    )
+    result.assert_outcomes(passed=0, failed=int(not verified))
+    assert result.ret == int(not verified)
+    assert requests == (["lookup", "lookup"] if verified else ["lookup"])
+
+
+@pytest.mark.parametrize("reorder", [False, True])
+def test_published_lookup_can_overlap_independent_file(pytester, monkeypatch, reorder):
+    from pathlib import Path
+    from time import monotonic, sleep
+
+    pytester.makepyfile(
+        test_independent="""
+            from pathlib import Path
+
+            def test_start():
+                Path("independent-started").touch()
+
+            def test_end():
+                pass
+        """,
+        test_managed="def test_cached(): assert False",
+    )
+    node = "test_managed.py::test_cached"
+    path = pytester.path / "manifest.json"
+    path.write_text(
+        json.dumps(
+            {
+                node: {
+                    "fact": node,
+                    "classname": "test_managed",
+                    "name": "test_cached",
+                    "scope": "published",
+                    "recipe": "test",
+                    "revision": "test",
+                    "inputs": [],
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(path))
+    monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
+    monkeypatch.setenv("TESTMON_V2_PROOF_SOURCE", "published")
+    monkeypatch.setenv("TMNET_API_KEY", "test-key")
+    calls = []
+
+    def call(_events, operation, payload):
+        assert operation == "lookup"
+        calls.append(operation)
+        if len(calls) == 1:
+            started = Path("independent-started")
+            if reorder:
+                deadline = monotonic() + 3
+                while not started.is_file() and monotonic() < deadline:
+                    sleep(0.01)
+            assert started.is_file() is reorder
+        return [{"fingerprint": node, "evidence": "verified"}]
+
+    monkeypatch.setattr(ProofEvents, "call", call)
+    options = [] if reorder else ["--no-loadscope-reorder"]
+    result = pytester.runpytest_inprocess(
+        "-p", "testmon.proof_events", "-n", "16", "--dist", "loadfile", *options
+    )
+    result.assert_outcomes(passed=2)
+    assert calls == ["lookup", "lookup"]
+
+
+@pytest.mark.parametrize("checkout", ["matching", "stale", "dirty", "dirty-during"])
+def test_ci_published_proof_requires_the_checked_out_revision(
+    pytester, monkeypatch, checkout
+):
+    from hashlib import sha256
+    from subprocess import check_output
+
+    def git(*arguments):
+        return check_output(
+            ["git", "-C", str(pytester.path), *arguments], text=True
+        ).strip()
+
+    pytester.makepyfile(
+        test_guard="""
+            from pathlib import Path
+
+            def test_value():
+                assert Path("input.txt").read_bytes() == b"reviewed"
+        """
+    )
+    data = pytester.path / "input.txt"
+    data.write_bytes(b"reviewed")
+    if checkout == "dirty-during":
+        pytester.makepyfile(
+            test_edit="""
+                from pathlib import Path
+
+                def test_edit():
+                    Path("input.txt").write_bytes(b"changed")
+            """
+        )
+    git("init", "-q")
+    git("add", "test_guard.py", "input.txt")
+    if checkout == "dirty-during":
+        git("add", "test_edit.py")
+    git(
+        "-c",
+        "user.name=Proof Test",
+        "-c",
+        "user.email=proof@example.test",
+        "commit",
+        "-qm",
+        "Reviewed inputs",
+    )
+    manifest_revision = git("rev-parse", "HEAD")
+    if checkout in {"dirty", "stale"}:
+        data.write_bytes(b"changed")
+        if checkout == "stale":
+            git("add", "input.txt")
+            git(
+                "-c",
+                "user.name=Proof Test",
+                "-c",
+                "user.email=proof@example.test",
+                "commit",
+                "-qm",
+                "Change the proof input",
+            )
+
+    node = "test_guard.py::test_value"
+    path = pytester.path / "manifest.json"
+    path.write_text(
+        json.dumps(
+            {
+                node: {
+                    "fact": node,
+                    "classname": "test_guard",
+                    "name": "test_value",
+                    "scope": "published",
+                    "recipe": "test",
+                    "revision": manifest_revision,
+                    "inputs": [
+                        {"path": "input.txt", "digest": sha256(b"reviewed").hexdigest()}
+                    ],
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(path))
+    monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
+    monkeypatch.setenv("TESTMON_V2_PROOF_SOURCE", "published")
+    receipt = pytester.path / "receipt.json"
+    monkeypatch.setenv("TESTMON_V2_PROOF_RECEIPT", str(receipt))
+    monkeypatch.setenv("TMNET_API_KEY", "test-key")
+    monkeypatch.setenv("TESTMON_BACKEND", "net")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_SHA", git("rev-parse", "HEAD"))
+    requests = []
+
+    def call(_events, operation, payload):
+        requests.append(operation)
+        return [{"fingerprint": "test-proof", "evidence": "verified"}]
+
+    monkeypatch.setattr(ProofEvents, "call", call)
+    result = pytester.runpytest_inprocess(
+        "-p", "testmon.proof_events", "-n", "16", "--dist", "loadfile"
+    )
+    assert result.ret == int(checkout != "matching")
+    result.assert_outcomes(
+        passed=int(checkout == "dirty-during"),
+        failed=int(checkout in {"dirty", "stale"}),
+    )
+    expected_requests = {"matching": ["lookup", "lookup"], "dirty-during": ["lookup"]}
+    assert requests == expected_requests.get(checkout, [])
+    assert json.loads(receipt.read_text())["invalidated"] == (
+        [node] if checkout == "dirty-during" else []
+    )
 
 
 def test_watch_reconnects_for_unresolved_fingerprints_without_replaying_delivery(
@@ -60,6 +374,185 @@ def test_watch_does_not_retry_rejected_credentials(monkeypatch):
     events.watch_joined()
     assert len(requests) == 1
     assert events.notifications.empty()
+
+
+@pytest.mark.parametrize("workers", [(), ("-n", "16", "--dist", "loadfile")])
+@pytest.mark.parametrize("fixture_failed", [False, True])
+def test_shared_fixture_must_finalize_before_publishing(
+    pytester, monkeypatch, workers, fixture_failed
+):
+    from pathlib import Path
+
+    fixture = """
+        from pathlib import Path
+        from time import monotonic, sleep
+        import pytest
+
+        @pytest.fixture(scope="module")
+        def resource():
+            yield
+            deadline = monotonic() + 3
+            while not Path("independent-published").exists() and monotonic() < deadline:
+                sleep(0.01)
+            assert Path("independent-published").exists()
+            Path("fixture-finalized").touch()
+            assert not Path("fail-fixture").exists()
+    """
+    if fixture_failed:
+        (pytester.path / "fail-fixture").touch()
+    pytester.makepyfile(
+        test_fixture=fixture
+        + """
+
+        @pytest.fixture(scope="class")
+        def inner_resource(resource):
+            yield
+
+        class TestSetup:
+            def test_first(self, inner_resource):
+                pass
+
+        def test_second(resource):
+            pass
+        """,
+        test_independent="def test_independent(): pass",
+    )
+    manifest = {}
+    for node, classname, name in (
+        (
+            "test_fixture.py::TestSetup::test_first",
+            "test_fixture.TestSetup",
+            "test_first",
+        ),
+        ("test_fixture.py::test_second", "test_fixture", "test_second"),
+        (
+            "test_independent.py::test_independent",
+            "test_independent",
+            "test_independent",
+        ),
+    ):
+        manifest[node] = {
+            "fact": node,
+            "classname": classname,
+            "name": name,
+            "scope": "fixture-test",
+            "recipe": "test",
+            "revision": "test",
+            "inputs": [],
+        }
+    path = pytester.path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(path))
+    monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
+    monkeypatch.setenv("TMNET_API_KEY", "test-key")
+    passes = {}
+    failures = []
+
+    def call(_events, operation, payload):
+        if operation == "plan":
+            return [
+                {"state": "claimed", "fingerprint": item["fact"]}
+                for item in payload["manifests"]
+            ]
+        assert operation == "certify"
+        item = payload["manifest"]
+        if "<failure" in payload["junit"]:
+            failures.append(item["name"])
+            return {"state": "withdrawn", "fingerprint": item["fact"]}
+        passes[item["name"]] = Path("fixture-finalized").exists()
+        if item["name"] == "test_independent":
+            Path("independent-published").touch()
+        return {"state": "certified", "fingerprint": item["fact"]}
+
+    monkeypatch.setattr(ProofEvents, "call", call)
+    result = pytester.runpytest_inprocess(
+        "-p", "testmon.proof_events", *workers, "test_independent.py", "test_fixture.py"
+    )
+    assert result.ret == (
+        pytest.ExitCode.TESTS_FAILED if fixture_failed else pytest.ExitCode.OK
+    )
+    assert passes["test_independent"] is False
+    if fixture_failed:
+        assert failures == ["test_second"]
+        assert set(passes) == {"test_independent"}
+    else:
+        assert not failures
+        assert passes["test_first"] and passes["test_second"]
+
+
+@pytest.mark.parametrize("workers", [(), ("-n", "16", "--dist", "loadfile")])
+def test_completed_module_fixture_can_publish_during_remaining_work(
+    pytester, monkeypatch, workers
+):
+    from pathlib import Path
+
+    pytester.makepyfile(
+        test_closed="""
+            from pathlib import Path
+            from time import monotonic, sleep
+            import pytest
+
+            @pytest.fixture(scope="module", params=["first", "second"])
+            def closed_resource(request):
+                yield request.param
+
+            def test_verified(closed_resource):
+                if closed_resource == "second":
+                    deadline = monotonic() + 3
+                    while not Path("published-first").exists() and monotonic() < deadline:
+                        sleep(0.01)
+                    assert Path("published-first").exists()
+        """,
+        test_remaining="""
+            from pathlib import Path
+            from time import monotonic, sleep
+
+            def test_remaining():
+                deadline = monotonic() + 3
+                while not Path("published-second").exists() and monotonic() < deadline:
+                    sleep(0.01)
+                assert Path("published-second").exists()
+        """,
+    )
+    names = ("test_verified[first]", "test_verified[second]")
+    path = pytester.path / "manifest.json"
+    path.write_text(
+        json.dumps(
+            {
+                f"test_closed.py::{name}": {
+                    "fact": f"test_closed.py::{name}",
+                    "classname": "test_closed",
+                    "name": name,
+                    "scope": "fixture-test",
+                    "recipe": "test",
+                    "revision": "test",
+                    "inputs": [],
+                }
+                for name in names
+            }
+        )
+    )
+    monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(path))
+    monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
+    monkeypatch.setenv("TMNET_API_KEY", "test-key")
+
+    def call(_events, operation, payload):
+        if operation == "plan":
+            return [
+                {"state": "claimed", "fingerprint": item["fact"]}
+                for item in payload["manifests"]
+            ]
+        assert operation == "certify" and "<failure" not in payload["junit"]
+        item = payload["manifest"]
+        parameter = item["name"].partition("[")[2].removesuffix("]")
+        Path(f"published-{parameter}").touch()
+        return {"state": "certified", "fingerprint": item["fact"]}
+
+    monkeypatch.setattr(ProofEvents, "call", call)
+    result = pytester.runpytest_inprocess(
+        "-p", "testmon.proof_events", *workers, "test_closed.py", "test_remaining.py"
+    )
+    result.assert_outcomes(passed=3)
 
 
 def test_join_does_not_block_independent_work_and_reports_after_teardown(monkeypatch):
@@ -397,6 +890,7 @@ def test_withdrawn_proof_cannot_leave_a_successful_run(
     report = json.loads(receipt.read_text())
     assert report["reused"] == []
     assert report["invalidated"] == [node]
+    assert report["dispatch_reuse"] == {"initial_lookup": 0, "after_lookup": 0}
 
 
 @pytest.mark.parametrize("cached_count", [0, 3])
@@ -483,7 +977,13 @@ def test_xdist_consumes_a_live_proof_before_dispatch(
     )
     assert result.ret == pytest.ExitCode.OK
     result.assert_outcomes(passed=6)
-    assert json.loads(receipt.read_text())["reused"] == sorted(nodes)
+    report = json.loads(receipt.read_text())
+    assert report["reused"] == sorted(nodes)
+    assert report["dispatch_reuse"] == {
+        "initial_lookup": cached_count,
+        "after_lookup": 1,
+    }
+    assert report["initial_lookup_seconds"] >= 0
 
 
 def test_xdist_keeps_file_fixtures_local_and_reuses_a_late_proof(pytester, monkeypatch):

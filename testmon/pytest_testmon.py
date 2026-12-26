@@ -392,6 +392,7 @@ class TestmonCollect:
         self.reports = defaultdict(lambda: {})
         self.raw_test_names = []
         self.collection_inputs: dict[pytest.Collector, dict[str, str | None]] = {}
+        self.shared_fixture_inputs: dict[object, dict[str, str | None]] = {}
         self.cov_plugin = cov_plugin
         self._sessionstarttime = time.time()
 
@@ -444,10 +445,49 @@ class TestmonCollect:
         finally:
             active_files.reset(token)
 
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_fixture_setup(self, fixturedef, request):
+        scope = active_files.get()
+        if scope is None or request.scope == "function":
+            yield
+            return
+        root, enclosing = scope
+        observed: dict[str, str | None] = {}
+        token = active_files.set((root, observed))
+        try:
+            yield
+        finally:
+            active_files.reset(token)
+            resolved = request._fixture_defs
+            # A fixture with request can resolve dependencies dynamically.
+            dependencies = (
+                resolved if "request" in fixturedef.argnames else fixturedef.argnames
+            )
+            for dependency in dependencies:
+                for name, identity in self.shared_fixture_inputs.get(
+                    resolved.get(dependency), {}
+                ).items():
+                    record_input(observed, name, identity)
+            if observed:
+                self.shared_fixture_inputs[fixturedef] = observed
+                for name, identity in observed.items():
+                    record_input(enclosing, name, identity)
+
+    def pytest_fixture_post_finalizer(self, fixturedef):
+        self.shared_fixture_inputs.pop(fixturedef, None)
+
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(self, item, call):  # pylint: disable=unused-argument
         result = yield
-
+        if call.when != "teardown" and self.shared_fixture_inputs:
+            request = getattr(item, "_request", None)
+            resolved = getattr(request, "_fixture_defs", {})
+            observed = self.testmon.file_inputs.setdefault(item.nodeid, {})
+            for fixturedef in resolved.values():
+                for name, identity in self.shared_fixture_inputs.get(
+                    fixturedef, {}
+                ).items():
+                    record_input(observed, name, identity)
         if call.when == "teardown":
             report = result.get_result()
             report.nodes_files_lines = self.testmon.get_batch_coverage_data()
@@ -510,6 +550,7 @@ class TestmonXdistSync:
             select: TestmonSelect = node.config.pluginmanager.get_plugin(
                 "TestmonSelect"
             )
+            select.preserve_managed_proof_tests()
             self._selection = {
                 "deselected_files": select.deselected_files,
                 "deselected_tests": select.deselected_tests,
@@ -551,6 +592,7 @@ class TestmonSelect:
         self.config = config
         self._interrupted = False
         self._avg_durations = None
+        self._proof_tests_preserved = selection is not None
 
         if selection is not None:
             self.deselected_files = selection["deselected_files"]
@@ -575,6 +617,25 @@ class TestmonSelect:
         if self._avg_durations is None:
             self._avg_durations = self.testmon_data.avg_durations
         return self._avg_durations
+
+    def preserve_managed_proof_tests(self):
+        if self._proof_tests_preserved:
+            return
+        self._proof_tests_preserved = True
+        proofs = self.config.pluginmanager.get_plugin("testmon-v2-proof-events")
+        if proofs is None or not proofs.manifests:
+            return
+        managed = proofs.manifests.keys()
+        files = {home_file(name) for name in managed}
+        self.deselected_files = [
+            path for path in self.deselected_files if path not in files
+        ]
+        self.deselected_tests = [
+            name for name in self.deselected_tests if name not in managed
+        ]
+
+    def pytest_sessionstart(self):
+        self.preserve_managed_proof_tests()
 
     def pytest_ignore_collect(self, collection_path: Path, config):
         strpath = cached_relpath(str(collection_path), str(config.rootpath))

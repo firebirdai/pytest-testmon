@@ -14,7 +14,9 @@ def case_identity(case: ElementTree.Element) -> tuple[str | None, str | None]:
     return case.get("classname"), case.get("name")
 
 
-def combine_reports(first: Path, repair: Path, targets: set[tuple[str, str]]) -> bool:
+def combine_reports(
+    first: Path, repair: Path, targets: set[tuple[str, str]]
+) -> tuple[bool, bool]:
     document = ElementTree.parse(first)
     retry = ElementTree.parse(repair)
     for suite in document.getroot().iter("testsuite"):
@@ -28,7 +30,7 @@ def combine_reports(first: Path, repair: Path, targets: set[tuple[str, str]]) ->
         document.getroot().append(suite)
     document.write(first, encoding="utf-8", xml_declaration=True)
     cases = list(retry.iter("testcase"))
-    return (
+    repaired = (
         len(cases) == len(targets)
         and {case_identity(case) for case in cases} == targets
         and not any(
@@ -37,6 +39,12 @@ def combine_reports(first: Path, repair: Path, targets: set[tuple[str, str]]) ->
             for outcome in ("failure", "error", "skipped")
         )
     )
+    failed = any(
+        case.find(outcome) is not None
+        for case in document.getroot().iter("testcase")
+        for outcome in ("failure", "error")
+    )
+    return repaired, failed
 
 
 def run(args: list[str], junit: Path) -> int:
@@ -75,14 +83,27 @@ def run(args: list[str], junit: Path) -> int:
                 env=env,
                 check=False,
             )
-            complete = repaired_junit.is_file() and combine_reports(
-                junit, repaired_junit, targets
+            repaired, failed = False, False
+            if repaired_junit.is_file():
+                repaired, failed = combine_reports(junit, repaired_junit, targets)
+            code = result.returncode or int(not repaired or failed)
+            receipt["repaired"] = (
+                invalidated if repaired and result.returncode == 0 else []
             )
-            code = result.returncode or int(not complete)
-            receipt["repaired"] = invalidated if code == 0 else []
         if destination:
             Path(destination).write_text(
                 json.dumps(receipt, sort_keys=True), encoding="utf-8"
+            )
+        if "dispatch_reuse" in receipt:
+            usage = {
+                **receipt["dispatch_reuse"],
+                "initial_lookup_seconds": receipt["initial_lookup_seconds"],
+                "invalidated": len(invalidated),
+                "repaired": len(receipt.get("repaired", [])),
+                "exit_code": code,
+            }
+            print(
+                "ci_testmon_proof_usage", json.dumps(usage, sort_keys=True), flush=True
             )
         return code
 
