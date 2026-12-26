@@ -114,3 +114,16 @@ do not change the selection input. Explicit reads during a pytest collector
 also become inputs to the cases it collects. That lets Testmon revisit a
 collector when a new file can add a parameterized case. Reads made by a
 subprocess still need separate tracking.
+
+Use `git_tracked_paths` when what counts is membership in Git's index.
+
+```python
+from pathlib import Path
+from testmon.file_inputs import git_tracked_paths, read_text
+
+for dockerfile in git_tracked_paths(Path.cwd(), "Dockerfile", "**/Dockerfile"):
+    validate(read_text(dockerfile))
+```
+
+Testmon tracks matching paths added to or removed from the index. The tracked
+reader also records each Dockerfile's contents.

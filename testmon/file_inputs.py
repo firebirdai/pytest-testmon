@@ -1,12 +1,13 @@
 """Explicit file dependencies for tests that read data outside Python coverage."""
 
+import json
+import os
+import stat
+import subprocess
 from contextvars import ContextVar
 from fnmatch import fnmatchcase
 from hashlib import sha256
-import json
-import os
 from pathlib import Path
-import stat
 
 LEGACY_FILE_INPUT_PREFIX = "@testmon-file:"
 FILE_INPUT_PREFIX = "@testmon-file-v2:"
@@ -69,12 +70,18 @@ def read_text(path: str | Path, *, encoding: str = "utf-8") -> str:
 
 
 DIRECTORY_INPUT_PREFIX = "@testmon-glob:"
+GIT_PATHS_INPUT_PREFIX = "@testmon-git-paths-v1:"
 CONTENTS_V1 = "contents-v1"
 
 
 def is_explicit_input(name: str) -> bool:
     return name.startswith(
-        (FILE_INPUT_PREFIX, LEGACY_FILE_INPUT_PREFIX, DIRECTORY_INPUT_PREFIX)
+        (
+            FILE_INPUT_PREFIX,
+            LEGACY_FILE_INPUT_PREFIX,
+            DIRECTORY_INPUT_PREFIX,
+            GIT_PATHS_INPUT_PREFIX,
+        )
     )
 
 
@@ -161,7 +168,47 @@ def _tracked_glob(directory: str | Path, pattern: str, *, contents: bool) -> lis
         record_input(observed, name, identity)
 
 
+def _git_tracked_names(directory: Path, pathspecs: tuple[str, ...]) -> bytes:
+    return subprocess.check_output(
+        ["git", "ls-files", "-z", "--", *pathspecs], cwd=directory, timeout=5
+    )
+
+
+def git_tracked_paths(directory: Path, *pathspecs: str) -> list[Path]:
+    """List cached Git paths and track membership in the current Testmon context."""
+    paths = _git_tracked_names(directory, pathspecs)
+    if scope := active_files.get():
+        root, observed = scope
+        lexical = Path(os.path.abspath(directory))
+        if lexical.is_relative_to(root) and _inside(lexical, root):
+            fields = [lexical.relative_to(root).as_posix(), list(pathspecs)]
+            name = GIT_PATHS_INPUT_PREFIX + json.dumps(fields, separators=(",", ":"))
+            record_input(observed, name, _identity(paths))
+        else:
+            observed[FILE_INPUT_PREFIX + "/"] = None
+    return [directory / os.fsdecode(path) for path in paths.split(b"\0") if path]
+
+
+def _git_paths_identity(root: Path, name: str) -> str | None:
+    try:
+        relative_name, pathspecs = json.loads(name.removeprefix(GIT_PATHS_INPUT_PREFIX))
+        relative = Path(relative_name)
+        if (
+            not isinstance(pathspecs, list)
+            or not all(isinstance(pathspec, str) for pathspec in pathspecs)
+            or relative.is_absolute()
+            or ".." in relative.parts
+            or not _inside(root / relative, root)
+        ):
+            return None
+        return _identity(_git_tracked_names(root / relative, tuple(pathspecs)))
+    except (ValueError, TypeError, OSError, subprocess.SubprocessError):
+        return None
+
+
 def input_identity(root: Path, name: str) -> str | None:
+    if name.startswith(GIT_PATHS_INPUT_PREFIX):
+        return _git_paths_identity(root, name)
     if not name.startswith(DIRECTORY_INPUT_PREFIX):
         return file_identity(root, name)
     try:
