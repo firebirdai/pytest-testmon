@@ -1,12 +1,13 @@
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from xml.etree import ElementTree
 
 import pytest
 
-from testmon import proof_runner
+from testmon import proof_events, proof_runner
 
 
 @pytest.mark.parametrize("repair_passed", [True, False])
@@ -93,3 +94,70 @@ def test_primary_test_failure_is_not_retried(tmp_path, monkeypatch):
     monkeypatch.setattr(proof_runner.subprocess, "run", run)
     assert proof_runner.run([], tmp_path / "junit.xml") == 1
     assert len(calls) == 1
+
+
+def test_proof_withdrawn_during_repair_is_also_rerun(tmp_path, monkeypatch):
+    first, second, stable = [
+        "test_sample.py::" + name for name in ("test_a", "test_b", "test_c")
+    ]
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                node: {
+                    "classname": "test_sample",
+                    "name": node.split("::")[1],
+                    "fact": node,
+                }
+                for node in (first, second, stable)
+            }
+        )
+    )
+    monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(manifest))
+    monkeypatch.setenv("TESTMON_V2_PROOF_SOURCE", "published")
+    monkeypatch.setenv("TESTMON_V2_PROOF_URL", "https://example.test")
+    monkeypatch.setenv("TMNET_API_KEY", "fixture")
+    monkeypatch.delenv("TESTMON_V2_PROOF_RECEIPT", raising=False)
+    calls = []
+    lookups = []
+
+    def run(command, *, env, check):
+        target = command[-1].split("=", 1)[1]
+        if "TESTMON_V2_PROOF_REPAIR" not in env:
+            with open(env["TESTMON_V2_PROOF_RECEIPT"], "w") as receipt:
+                json.dump(
+                    {
+                        "invalidated": [first],
+                        "reused": [second, stable],
+                        "fingerprints": {second: "b", stable: "c"},
+                    },
+                    receipt,
+                )
+            Path(target).write_text("<testsuites><testsuite/></testsuites>")
+            return SimpleNamespace(returncode=1)
+
+        nodes = json.loads(env["TESTMON_V2_PROOF_REPAIR"])
+        calls.append(nodes)
+        case = nodes[0].split("::")[1]
+        Path(target).write_text(
+            f'<testsuites><testsuite><testcase classname="test_sample" name="{case}"/></testsuite></testsuites>'
+        )
+        return SimpleNamespace(returncode=0)
+
+    def lookup(self, operation, payload):
+        assert operation == "lookup"
+        facts = [spec["fact"] for spec in payload["manifests"]]
+        lookups.append(facts)
+        assert calls
+        return [
+            {"fingerprint": "c", "evidence": {"state": "passed"}}
+            if fact == stable
+            else {"fingerprint": "b", "evidence": None}
+            for fact in facts
+        ]
+
+    monkeypatch.setattr(proof_runner.subprocess, "run", run)
+    monkeypatch.setattr(proof_events.ProofEvents, "call", lookup)
+    assert proof_runner.run([], tmp_path / "junit.xml") == 0
+    assert calls == [[first], [second]]
+    assert lookups == [[second, stable], [stable]]

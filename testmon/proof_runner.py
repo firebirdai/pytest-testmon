@@ -9,6 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
+from testmon.proof_events import create_events
+
 
 def case_identity(case: ElementTree.Element) -> tuple[str | None, str | None]:
     return case.get("classname"), case.get("name")
@@ -47,6 +49,60 @@ def combine_reports(
     return repaired, failed
 
 
+def repair_proofs(command, env, junit, receipt, manifest, scratch) -> int:
+    repair_env = {
+        key: value
+        for key, value in env.items()
+        if key not in ("TESTMON_V2_PROOF_MANIFEST", "TESTMON_V2_PROOF_RECEIPT")
+    }
+    remaining = set(receipt["reused"])
+    pending = receipt["invalidated"].copy()
+    receipt["repaired"] = []
+    repaired_junit = Path(scratch) / "repair.xml"
+    events = None
+    try:
+        while pending:
+            targets = {
+                (manifest[node]["classname"], manifest[node]["name"])
+                for node in pending
+            }
+            repair_env["TESTMON_V2_PROOF_REPAIR"] = json.dumps(pending)
+            repaired_junit.unlink(missing_ok=True)
+            result = subprocess.run(
+                [
+                    *command,
+                    "--testmon-noselect",
+                    "--testmon-nocollect",
+                    f"--junitxml={repaired_junit}",
+                ],
+                env=repair_env,
+                check=False,
+            )
+            repaired, failed = False, False
+            if repaired_junit.is_file():
+                repaired, failed = combine_reports(junit, repaired_junit, targets)
+            if repaired and result.returncode == 0:
+                receipt["repaired"].extend(pending)
+            if result.returncode or not repaired or failed:
+                return result.returncode or 1
+            if not remaining:
+                return 0
+            if events is None:
+                root = Path(receipt.get("checkout_root") or Path.cwd())
+                events = create_events(env, manifest, root)
+                events.owner = receipt.get("owner", events.owner)
+                events.fingerprints = receipt["fingerprints"]
+            events.reused = remaining
+            pending = sorted(events.unverified_reuse())
+            receipt["invalidated"].extend(pending)
+            remaining.difference_update(pending)
+            receipt["reused"] = sorted(remaining)
+        return 0
+    finally:
+        if events is not None:
+            events.publisher.shutdown(wait=True)
+
+
 def run(args: list[str], junit: Path) -> int:
     env = dict(os.environ)
     destination = env.get("TESTMON_V2_PROOF_RECEIPT")
@@ -65,31 +121,7 @@ def run(args: list[str], junit: Path) -> int:
         code = initial.returncode
         if code == 1 and invalidated:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            targets = {
-                (manifest[node]["classname"], manifest[node]["name"])
-                for node in invalidated
-            }
-            env.pop("TESTMON_V2_PROOF_MANIFEST")
-            env.pop("TESTMON_V2_PROOF_RECEIPT")
-            env["TESTMON_V2_PROOF_REPAIR"] = json.dumps(invalidated)
-            repaired_junit = Path(scratch) / "repair.xml"
-            result = subprocess.run(
-                [
-                    *command,
-                    "--testmon-noselect",
-                    "--testmon-nocollect",
-                    f"--junitxml={repaired_junit}",
-                ],
-                env=env,
-                check=False,
-            )
-            repaired, failed = False, False
-            if repaired_junit.is_file():
-                repaired, failed = combine_reports(junit, repaired_junit, targets)
-            code = result.returncode or int(not repaired or failed)
-            receipt["repaired"] = (
-                invalidated if repaired and result.returncode == 0 else []
-            )
+            code = repair_proofs(command, env, junit, receipt, manifest, scratch)
         if destination:
             Path(destination).write_text(
                 json.dumps(receipt, sort_keys=True), encoding="utf-8"

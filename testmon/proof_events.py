@@ -519,6 +519,10 @@ class ProofEvents:
                         "invalidated": sorted(invalidated),
                         "certified": self.certified,
                         "fingerprints": self.fingerprints,
+                        "owner": self.owner,
+                        "checkout_root": str(self.ci_checkout[0])
+                        if self.ci_checkout
+                        else None,
                     },
                     sort_keys=True,
                 ),
@@ -541,6 +545,24 @@ class RepairSelection:
         if removed:
             config.hook.pytest_deselected(items=removed)
             items[:] = [item for item in items if item.nodeid in self.nodeids]
+
+
+def create_events(environment, manifest, root):
+    source = environment.get("TESTMON_V2_PROOF_SOURCE", "project")
+    ci_checkout = None
+    if (
+        source == "published"
+        and environment.get("GITHUB_ACTIONS") == "true"
+        and environment.get("TESTMON_BACKEND") == "net"
+    ):
+        ci_checkout = (root, environment.get("GITHUB_SHA", ""))
+    return ProofEvents(
+        environment["TESTMON_V2_PROOF_URL"],
+        environment["TMNET_API_KEY"],
+        manifest,
+        published=source == "published",
+        ci_checkout=ci_checkout,
+    )
 
 
 def pytest_configure(config):
@@ -582,20 +604,7 @@ def pytest_configure(config):
             raise ValueError("expected manifests keyed by pytest node ID")
     except (OSError, ValueError) as error:
         raise pytest.UsageError(f"Invalid v2 proof manifest: {error}") from error
-    ci_checkout = None
-    if (
-        source == "published"
-        and os.environ.get("GITHUB_ACTIONS") == "true"
-        and os.environ.get("TESTMON_BACKEND") == "net"
-    ):
-        ci_checkout = (config.rootpath, os.environ.get("GITHUB_SHA", ""))
     config.pluginmanager.register(
-        ProofEvents(
-            endpoint,
-            key,
-            manifest,
-            published=source == "published",
-            ci_checkout=ci_checkout,
-        ),
+        create_events(os.environ, manifest, config.rootpath),
         "testmon-v2-proof-events",
     )
