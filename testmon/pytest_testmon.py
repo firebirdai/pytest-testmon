@@ -30,7 +30,7 @@ from testmon.testmon_core import (
     timeout_transport,
 )
 from testmon import configure
-from testmon.file_inputs import active_files
+from testmon.file_inputs import active_files, record_input
 from testmon.common import get_logger, get_system_packages
 
 SURVEY_NOTIFICATION_INTERVAL = timedelta(days=28)
@@ -391,8 +391,20 @@ class TestmonCollect:
 
         self.reports = defaultdict(lambda: {})
         self.raw_test_names = []
+        self.collection_inputs: dict[pytest.Collector, dict[str, str | None]] = {}
         self.cov_plugin = cov_plugin
         self._sessionstarttime = time.time()
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_make_collect_report(self, collector):
+        observed: dict[str, str | None] = {}
+        token = active_files.set((self.testmon.input_root, observed))
+        try:
+            yield
+        finally:
+            active_files.reset(token)
+            if observed:
+                self.collection_inputs[collector] = observed
 
     @pytest.hookimpl(tryfirst=True, hookwrapper=True)
     def pytest_pycollect_makeitem(self, collector, name, obj):  # pylint: disable=unused-argument
@@ -419,12 +431,12 @@ class TestmonCollect:
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_protocol(self, item, nextitem):  # pylint: disable=unused-argument
         self.testmon.start_testmon(item.nodeid, nextitem.nodeid if nextitem else None)
-        token = active_files.set(
-            (
-                self.testmon.input_root,
-                self.testmon.file_inputs.setdefault(item.nodeid, {}),
-            )
-        )
+        observed = self.testmon.file_inputs.setdefault(item.nodeid, {})
+        if self.collection_inputs:
+            for collector in item.listchain():
+                for name, identity in self.collection_inputs.get(collector, {}).items():
+                    record_input(observed, name, identity)
+        token = active_files.set((self.testmon.input_root, observed))
         try:
             result = yield
             if result.excinfo and issubclass(result.excinfo[0], BaseException):

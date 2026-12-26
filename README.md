@@ -90,3 +90,18 @@ was missing is treated as a different input from an empty file. Reads outside
 the checkout and reads that return different content within a test keep that
 test eligible to run. This reader covers the file it reads. Directory discovery
 and reads by subprocesses still need their own input tracking.
+
+Use the matching directory reader when a test discovers inputs by filename:
+
+```python
+from testmon.file_inputs import glob_paths, read_text
+
+for workflow in glob_paths(".github/workflows", "*.yml"):
+    validate(read_text(workflow))
+```
+
+The glob tracks matching direct members and their file kinds. Unrelated names
+do not change the selection input. Explicit reads during a pytest collector
+also become inputs to the cases it collects. That lets Testmon revisit a
+collector when a new file can add a parameterized case. Reads made by a
+subprocess still need separate tracking.

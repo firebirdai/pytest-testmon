@@ -23,7 +23,7 @@ from coverage import Coverage, CoverageData
 from coverage.exceptions import CoverageException
 
 from testmon import db
-from testmon.file_inputs import FILE_INPUT_PREFIX, file_identity
+from testmon.file_inputs import input_checksums, input_identity, is_explicit_input
 from testmon import TESTMON_VERSION as TM_CLIENT_VERSION
 from testmon.common import (
     get_logger,
@@ -150,12 +150,16 @@ def should_include(cov, filename):
     return cov._should_trace(str(filename), None).trace
 
 
-def collect_mhashes(source_tree, new_changed_file_data):
+def collect_mhashes(source_tree, new_changed_file_data, explicit_identities=None):
     files_mhashes = {}
     for filename in new_changed_file_data:
-        if filename.startswith(FILE_INPUT_PREFIX):
-            # An explicit file uses its whole identity, never a Python block match.
-            files_mhashes[filename] = None
+        if is_explicit_input(filename):
+            identity = (
+                input_identity(Path(source_tree.rootdir).resolve(), filename)
+                if explicit_identities is None
+                else explicit_identities.get(filename)
+            )
+            files_mhashes[filename] = input_checksums(filename, identity)
             continue
         module = source_tree.get_file(filename)
         files_mhashes[filename] = module.method_checksums if module else None
@@ -393,13 +397,14 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes
             deps_n_outcomes: DepsNOutcomes = {"deps": []}
 
             for filename, covered in nodes_files_lines[context].items():
-                if filename.startswith(FILE_INPUT_PREFIX):
+                if is_explicit_input(filename):
                     deps_n_outcomes["deps"].append(
                         {
                             "filename": filename,
                             "mtime": None,
                             "fsha": covered,
-                            "method_checksums": [],
+                            "method_checksums": input_checksums(filename, covered)
+                            or [-1],
                         }
                     )
                     continue
@@ -463,8 +468,8 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes
         files_fshas = {}
         root = Path(self.rootdir).resolve()
         for filename in self.files_of_interest:
-            if filename.startswith(FILE_INPUT_PREFIX):
-                identity = file_identity(root, filename)
+            if is_explicit_input(filename):
+                identity = input_identity(root, filename)
                 if identity is not None:
                     files_fshas[filename] = identity
                 continue
@@ -477,7 +482,9 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes
         new_changed_file_data = self.db.fetch_unknown_files(files_fshas, self.exec_id)
 
         # Get the mhashes for the files from above
-        files_mhashes = collect_mhashes(self.source_tree, new_changed_file_data)
+        files_mhashes = collect_mhashes(
+            self.source_tree, new_changed_file_data, files_fshas
+        )
 
         tests = self.db.determine_tests(self.exec_id, files_mhashes)
         affected_tests, self.failing_tests = tests["affected"], tests["failing"]
