@@ -46,10 +46,7 @@ class ProofLoadFileScheduling(LoadFileScheduling):
             for nodeid in self.collection:
                 groups.setdefault(self._split_scope(nodeid), deque()).append(nodeid)
             if self.events.published and self.config.option.loadscopereorder:
-                self.events.plan(
-                    self.collection,
-                    before_lookup=lambda: self._start_independent_files(groups),
-                )
+                self._plan_published(groups)
             else:
                 self.events.plan(self.collection)
             self._unassigned.extend(self._order_file_groups(groups))
@@ -58,17 +55,37 @@ class ProofLoadFileScheduling(LoadFileScheduling):
         for node in self.nodes:
             self._reschedule(node)
 
-    def _start_independent_files(self, groups: dict[str, deque[str]]) -> None:
-        independent = {
-            scope: cases
+    def _plan_published(self, groups: dict[str, deque[str]]) -> None:
+        waiting = {
+            scope: sum(case in self.events.manifests for case in cases)
             for scope, cases in groups.items()
-            if self.events.requested.isdisjoint(cases)
         }
-        if not independent:
+
+        def start_after_batch(names: list[str]) -> None:
+            ready = {}
+            for name in names:
+                scope = self._split_scope(name)
+                waiting[scope] -= 1
+                if waiting[scope] == 0:
+                    ready[scope] = groups.pop(scope)
+            self._start_ready_files(ready)
+
+        self.events.plan(
+            self.collection,
+            before_lookup=lambda: self._start_ready_files(
+                {
+                    scope: groups.pop(scope)
+                    for scope, count in waiting.items()
+                    if not count
+                }
+            ),
+            after_lookup=start_after_batch,
+        )
+
+    def _start_ready_files(self, ready: dict[str, deque[str]]) -> None:
+        if not ready:
             return
-        for scope in independent:
-            del groups[scope]
-        self._unassigned.extend(self._order_file_groups(independent))
+        self._unassigned.extend(self._order_file_groups(ready))
         self._priming_workers = True
         try:
             for worker in self.nodes:

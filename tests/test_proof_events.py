@@ -216,7 +216,85 @@ def test_published_lookup_can_overlap_independent_file(pytester, monkeypatch, re
     assert calls == ["lookup", "lookup"]
 
 
-@pytest.mark.parametrize("checkout", ["matching", "stale", "dirty", "dirty-during"])
+def test_managed_file_starts_before_later_lookup_completes(pytester, monkeypatch):
+    from pathlib import Path
+    from time import monotonic, sleep
+
+    names = [("test_a_ready", "test_start"), ("test_a_ready", "test_end")]
+    names.extend(("test_b_cached", f"test_cached_{index}") for index in range(62))
+    names.append(("test_c_later", "test_cached"))
+    pytester.makepyfile(
+        test_a_ready="""
+            from pathlib import Path
+
+            def test_start():
+                Path("managed-started").touch()
+
+            def test_end():
+                pass
+        """,
+        test_b_cached="\n".join(
+            f"def test_cached_{index}(): assert False" for index in range(62)
+        ),
+        test_c_later="def test_cached(): assert False",
+    )
+    manifest = {}
+    for module, name in names:
+        node = f"{module}.py::{name}"
+        manifest[node] = {
+            "fact": node,
+            "classname": module,
+            "name": name,
+            "scope": "published",
+            "recipe": "test",
+            "revision": "test",
+            "inputs": [],
+        }
+    path = pytester.path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(path))
+    monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
+    monkeypatch.setenv("TESTMON_V2_PROOF_SOURCE", "published")
+    monkeypatch.setenv("TMNET_API_KEY", "test-key")
+    calls = []
+
+    def call(_events, operation, payload):
+        assert operation == "lookup"
+        calls.append(len(payload["manifests"]))
+        if len(calls) == 2:
+            started = Path("managed-started")
+            deadline = monotonic() + 3
+            while not started.is_file() and monotonic() < deadline:
+                sleep(0.01)
+            assert started.is_file()
+        return [
+            {
+                "fingerprint": item["fact"],
+                "evidence": None if item["classname"] == "test_a_ready" else "verified",
+            }
+            for item in payload["manifests"]
+        ]
+
+    monkeypatch.setattr(ProofEvents, "call", call)
+    result = pytester.runpytest_inprocess(
+        "-p", "testmon.proof_events", "-n", "16", "--dist", "loadfile"
+    )
+    result.assert_outcomes(passed=2)
+    assert calls == [64, 1, 63]
+
+
+@pytest.mark.parametrize(
+    "checkout",
+    [
+        "matching",
+        "stale",
+        "dirty",
+        "dirty-during",
+        "untracked",
+        "untracked-during",
+        "ignored",
+    ],
+)
 def test_ci_published_proof_requires_the_checked_out_revision(
     pytester, monkeypatch, checkout
 ):
@@ -234,22 +312,31 @@ def test_ci_published_proof_requires_the_checked_out_revision(
 
             def test_value():
                 assert Path("input.txt").read_bytes() == b"reviewed"
+                assert not list(Path.cwd().glob("extra-*.txt"))
         """
     )
     data = pytester.path / "input.txt"
     data.write_bytes(b"reviewed")
-    if checkout == "dirty-during":
+    if checkout in {"dirty-during", "untracked-during"}:
+        edit = (
+            'Path("input.txt").write_bytes(b"changed")'
+            if checkout == "dirty-during"
+            else 'Path("extra-input.txt").write_bytes(b"changed")'
+        )
         pytester.makepyfile(
-            test_edit="""
+            test_edit=f"""
                 from pathlib import Path
 
                 def test_edit():
-                    Path("input.txt").write_bytes(b"changed")
+                    {edit}
             """
         )
+    (pytester.path / ".gitignore").write_text(
+        ".pytest_cache/\n__pycache__/\nci-timing.json\n"
+    )
     git("init", "-q")
-    git("add", "test_guard.py", "input.txt")
-    if checkout == "dirty-during":
+    git("add", "test_guard.py", "input.txt", ".gitignore")
+    if checkout in {"dirty-during", "untracked-during"}:
         git("add", "test_edit.py")
     git(
         "-c",
@@ -275,8 +362,12 @@ def test_ci_published_proof_requires_the_checked_out_revision(
                 "Change the proof input",
             )
 
+    if checkout == "untracked":
+        (pytester.path / "extra-input.txt").write_bytes(b"changed")
+    if checkout == "ignored":
+        (pytester.path / "ci-timing.json").write_text("{}")
     node = "test_guard.py::test_value"
-    path = pytester.path / "manifest.json"
+    path = pytester.path.with_name(f"{pytester.path.name}-manifest.json")
     path.write_text(
         json.dumps(
             {
@@ -297,7 +388,7 @@ def test_ci_published_proof_requires_the_checked_out_revision(
     monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(path))
     monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
     monkeypatch.setenv("TESTMON_V2_PROOF_SOURCE", "published")
-    receipt = pytester.path / "receipt.json"
+    receipt = pytester.path.with_name(f"{pytester.path.name}-receipt.json")
     monkeypatch.setenv("TESTMON_V2_PROOF_RECEIPT", str(receipt))
     monkeypatch.setenv("TMNET_API_KEY", "test-key")
     monkeypatch.setenv("TESTMON_BACKEND", "net")
@@ -313,15 +404,20 @@ def test_ci_published_proof_requires_the_checked_out_revision(
     result = pytester.runpytest_inprocess(
         "-p", "testmon.proof_events", "-n", "16", "--dist", "loadfile"
     )
-    assert result.ret == int(checkout != "matching")
+    assert result.ret == int(checkout not in {"matching", "ignored"})
     result.assert_outcomes(
-        passed=int(checkout == "dirty-during"),
-        failed=int(checkout in {"dirty", "stale"}),
+        passed=int(checkout in {"dirty-during", "untracked-during"}),
+        failed=int(checkout in {"dirty", "stale", "untracked"}),
     )
-    expected_requests = {"matching": ["lookup", "lookup"], "dirty-during": ["lookup"]}
+    expected_requests = {
+        "matching": ["lookup", "lookup"],
+        "ignored": ["lookup", "lookup"],
+        "dirty-during": ["lookup"],
+        "untracked-during": ["lookup"],
+    }
     assert requests == expected_requests.get(checkout, [])
     assert json.loads(receipt.read_text())["invalidated"] == (
-        [node] if checkout == "dirty-during" else []
+        [node] if checkout in {"dirty-during", "untracked-during"} else []
     )
 
 

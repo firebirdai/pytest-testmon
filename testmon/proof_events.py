@@ -37,16 +37,17 @@ def checkout_matches(root: Path, revision: str) -> bool:
             stderr=subprocess.DEVNULL,
             timeout=5,
         ).strip()
-        return (
-            current == revision
-            and subprocess.run(
-                [*git, "diff", "--quiet", "--no-ext-diff", "HEAD", "--"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=10,
-            ).returncode
-            == 0
+        return current == revision and not subprocess.check_output(
+            [
+                *git,
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
         return False
@@ -156,7 +157,7 @@ class ProofEvents:
             return "reused" if result.get("evidence") else "joined"
         return result.get("state")
 
-    def plan(self, nodeids, *, before_lookup=None):
+    def plan(self, nodeids, *, before_lookup=None, after_lookup=None):
         collected = set(nodeids)
         self.collected_files = Counter(
             nodeid.partition("::")[0] for nodeid in collected
@@ -200,23 +201,27 @@ class ProofEvents:
         for offset in range(0, len(requested), 64):
             names = requested[offset : offset + 64]
             results = self.decisions(names, self.try_call)
-            if results is None:
-                continue
-            if len(results) != len(names):
-                raise pytest.UsageError("Incomplete proof plan")
-            for name, decision in zip(names, results, strict=True):
-                state = self.decision_state(decision)
-                self.fingerprints[name] = decision["fingerprint"]
-                if state == "reused":
-                    self.available.add(name)
-                    self.initial_lookup_hits.add(name)
-                elif state == "claimed":
-                    self.owned.add(name)
-                elif state == "joined":
-                    self.joined.add(name)
-                else:
-                    raise pytest.UsageError(f"Unexpected proof status: {state}")
+            if results is not None:
+                self._record_plan(names, results)
+            if after_lookup is not None:
+                after_lookup(names)
         self.initial_lookup_seconds = perf_counter() - started
+
+    def _record_plan(self, names, results):
+        if len(results) != len(names):
+            raise pytest.UsageError("Incomplete proof plan")
+        for name, decision in zip(names, results, strict=True):
+            state = self.decision_state(decision)
+            self.fingerprints[name] = decision["fingerprint"]
+            if state == "reused":
+                self.available.add(name)
+                self.initial_lookup_hits.add(name)
+            elif state == "claimed":
+                self.owned.add(name)
+            elif state == "joined":
+                self.joined.add(name)
+            else:
+                raise pytest.UsageError(f"Unexpected proof status: {state}")
 
     def watch_joined(self):
         requested = {self.fingerprints[node]: node for node in self.joined}
