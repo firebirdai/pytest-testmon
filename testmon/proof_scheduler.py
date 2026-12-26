@@ -116,6 +116,7 @@ class ProofLoadFileScheduling(LoadFileScheduling):
                 del self._remainder[node]
             if self.events.reuse_before_dispatch(nodeid):
                 continue
+            self.events.dispatched_files.add(scope)
             assigned.setdefault(scope, {})[nodeid] = False
             indices.append(self._indices[nodeid])
             slots -= 1

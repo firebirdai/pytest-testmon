@@ -7,8 +7,8 @@ import subprocess
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from collections import defaultdict
 from http.client import HTTPException
 from itertools import islice
 from pathlib import Path
@@ -96,6 +96,9 @@ class ProofEvents:
         self.owned = set()
         self.joined = set()
         self.reused = set()
+        self.reused_before_dispatch = set()
+        self.collected_files = Counter()
+        self.dispatched_files = set()
         self.phases = {}
         self.reports = []
         self.test_fixtures = defaultdict(set)
@@ -155,6 +158,9 @@ class ProofEvents:
 
     def plan(self, nodeids, *, before_lookup=None):
         collected = set(nodeids)
+        self.collected_files = Counter(
+            nodeid.partition("::")[0] for nodeid in collected
+        )
         self.requested = self.manifests.keys() & collected
         self.only_proofs = bool(collected) and collected <= self.manifests.keys()
         missing = self.manifests.keys() - collected
@@ -266,7 +272,30 @@ class ProofEvents:
         if nodeid not in self.available:
             return False
         self.reused.add(nodeid)
+        self.reused_before_dispatch.add(nodeid)
         return True
+
+    def file_dispatch_reuse(self):
+        reused = self.reused & self.reused_before_dispatch
+        reused_by_file = Counter(nodeid.partition("::")[0] for nodeid in reused)
+        initial_by_file = Counter(
+            nodeid.partition("::")[0] for nodeid in reused & self.initial_lookup_hits
+        )
+        fully_reused = {
+            filename
+            for filename, count in reused_by_file.items()
+            if count == self.collected_files[filename]
+            and filename not in self.dispatched_files
+        }
+        initial = sum(
+            reused_by_file[filename] == initial_by_file[filename]
+            for filename in fully_reused
+        )
+        return {
+            "collected": len(self.collected_files),
+            "initial_lookup": initial,
+            "after_lookup": len(fully_reused) - initial,
+        }
 
     @pytest.hookimpl(optionalhook=True, tryfirst=True)
     def pytest_xdist_make_scheduler(self, config, log):
@@ -486,6 +515,7 @@ class ProofEvents:
                             "initial_lookup": initial_reuse,
                             "after_lookup": len(self.reused) - initial_reuse,
                         },
+                        "file_dispatch_reuse": self.file_dispatch_reuse(),
                         "invalidated": sorted(invalidated),
                         "certified": self.certified,
                         "fingerprints": self.fingerprints,

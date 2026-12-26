@@ -825,7 +825,13 @@ def test_loadfile_controller_reuses_a_proof_and_publishes_worker_outcome(
     assert result.ret == pytest.ExitCode.OK
     result.assert_outcomes(passed=1)
     assert publications == ["test_fresh"]
-    assert json.loads(receipt.read_text())["reused"] == ["test_cached.py::test_cached"]
+    report = json.loads(receipt.read_text())
+    assert report["reused"] == ["test_cached.py::test_cached"]
+    assert report["file_dispatch_reuse"] == {
+        "collected": 2,
+        "initial_lookup": 1,
+        "after_lookup": 0,
+    }
 
 
 @pytest.mark.parametrize("last_state", ["joined", "unavailable", "different"])
@@ -891,6 +897,11 @@ def test_withdrawn_proof_cannot_leave_a_successful_run(
     assert report["reused"] == []
     assert report["invalidated"] == [node]
     assert report["dispatch_reuse"] == {"initial_lookup": 0, "after_lookup": 0}
+    assert report["file_dispatch_reuse"] == {
+        "collected": 1,
+        "initial_lookup": 0,
+        "after_lookup": 0,
+    }
 
 
 @pytest.mark.parametrize("cached_count", [0, 3])
@@ -983,6 +994,11 @@ def test_xdist_consumes_a_live_proof_before_dispatch(
         "initial_lookup": cached_count,
         "after_lookup": 1,
     }
+    assert report["file_dispatch_reuse"] == {
+        "collected": 3,
+        "initial_lookup": 0,
+        "after_lookup": 1,
+    }
     assert report["initial_lookup_seconds"] >= 0
 
 
@@ -1068,7 +1084,13 @@ def test_xdist_keeps_file_fixtures_local_and_reuses_a_late_proof(pytester, monke
     )
     assert result.ret == pytest.ExitCode.OK
     result.assert_outcomes(passed=4)
-    assert json.loads(receipt.read_text())["reused"] == [node]
+    report = json.loads(receipt.read_text())
+    assert report["reused"] == [node]
+    assert report["file_dispatch_reuse"] == {
+        "collected": 2,
+        "initial_lookup": 0,
+        "after_lookup": 0,
+    }
 
 
 def test_xdist_requeues_the_unsent_file_tail_when_a_worker_crashes(

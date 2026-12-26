@@ -32,6 +32,11 @@ def test_repairs_only_invalidated_nodes_and_preserves_both_reports(
                         "reused": [],
                         "initial_lookup_seconds": 0.2,
                         "dispatch_reuse": {"initial_lookup": 0, "after_lookup": 0},
+                        "file_dispatch_reuse": {
+                            "collected": 2,
+                            "initial_lookup": 0,
+                            "after_lookup": 0,
+                        },
                     },
                     file,
                 )
@@ -64,6 +69,9 @@ def test_repairs_only_invalidated_nodes_and_preserves_both_reports(
     assert json.loads(payload) == {
         "initial_lookup": 0,
         "after_lookup": 0,
+        "files_collected": 2,
+        "files_reused_initial_lookup": 0,
+        "files_reused_after_lookup": 0,
         "initial_lookup_seconds": 0.2,
         "invalidated": 1,
         "repaired": int(repair_passed),

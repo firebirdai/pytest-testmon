@@ -102,6 +102,12 @@ def run(args: list[str], junit: Path) -> int:
                 "repaired": len(receipt.get("repaired", [])),
                 "exit_code": code,
             }
+            if files := receipt.get("file_dispatch_reuse"):
+                usage.update(
+                    files_collected=files["collected"],
+                    files_reused_initial_lookup=files["initial_lookup"],
+                    files_reused_after_lookup=files["after_lookup"],
+                )
             print(
                 "ci_testmon_proof_usage", json.dumps(usage, sort_keys=True), flush=True
             )
