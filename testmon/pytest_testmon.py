@@ -645,10 +645,11 @@ class TestmonSelect:
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, session, config, items):  # pylint: disable=unused-argument
+        deselected_names = set(self.deselected_tests)
         selected = []
         deselected = []
         for item in items:
-            if item.nodeid in self.deselected_tests:
+            if item.nodeid in deselected_names:
                 deselected.append(item)
             else:
                 selected.append(item)
