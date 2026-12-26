@@ -146,9 +146,29 @@ def test_workers_follow_the_controller_to_local_storage(pytester, monkeypatch):
         port = free.getsockname()[1]
     pytester.makeini(f"[pytest]\ntmnet_url = http://127.0.0.1:{port}/\n")
     monkeypatch.setenv("TMNET_API_KEY", "irrelevant")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     pytester.makepyfile(test_a="def test_a():\n    pass\n")
 
     result = pytester.runpytest_inprocess("--tmnet", "-n", "2")
 
     result.assert_outcomes(passed=1)
     assert (pytester.path / get_data_file_path()).exists()
+    timing = [
+        json.loads(line.split("ci_testmon_startup ", 1)[1])
+        for line in result.outlines
+        if line.startswith("ci_testmon_startup ")
+    ]
+    (row,) = timing
+    assert row["remote_requested"] is True
+    assert row["used_remote"] is False
+    assert row["collected_items"] == 1
+    assert all(
+        row[field] >= 0
+        for field in (
+            "prepare_seconds",
+            "open_observations_seconds",
+            "select_tests_seconds",
+            "xdist_start_and_collect_seconds",
+            "collection_sync_seconds",
+        )
+    )

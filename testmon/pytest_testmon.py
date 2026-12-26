@@ -3,35 +3,34 @@
 Main module of testmon pytest plugin.
 """
 
+import json
+import os
 import time
 import xmlrpc.client
-import os
-
 from collections import defaultdict
 from datetime import date, timedelta
-
 from pathlib import Path
-import pytest
 
-from _pytest.config import ExitCode, Config
+import pytest
+from _pytest.config import Config, ExitCode
 from _pytest.terminal import TerminalReporter
 
+from testmon import configure
+from testmon.common import get_logger, get_system_packages
 from testmon.configure import TmConf
-
+from testmon.file_inputs import active_files, record_input
 from testmon.testmon_core import (
+    RemoteDB,
     TestmonCollector,
-    eval_environment,
     TestmonData,
-    home_file,
     TestmonException,
+    cached_relpath,
+    eval_environment,
     get_test_execution_class_name,
     get_test_execution_module_name,
-    cached_relpath,
+    home_file,
     timeout_transport,
 )
-from testmon import configure
-from testmon.file_inputs import active_files, record_input
-from testmon.common import get_logger, get_system_packages
 
 SURVEY_NOTIFICATION_INTERVAL = timedelta(days=28)
 
@@ -154,6 +153,7 @@ def init_testmon_data(config: Config):
         config.testmon_data = None
         return
 
+    started = time.perf_counter()
     environment = config.getoption("environment_expression") or eval_environment(
         config.getini("environment_expression")
     )
@@ -195,14 +195,24 @@ def init_testmon_data(config: Config):
                 ),
             )
 
+    open_started = time.perf_counter()
     testmon_data: TestmonData = TestmonData.for_local_run(
         rootdir=str(config.rootpath),
         database=rpc_proxy,
         environment=environment,
         system_packages=system_packages,
     )
+    selection_started = time.perf_counter()
     testmon_data.determine_stable()
     config.testmon_data = testmon_data
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        config.testmon_startup = {
+            "prepare_seconds": round(open_started - started, 3),
+            "open_observations_seconds": round(selection_started - open_started, 3),
+            "select_tests_seconds": round(time.perf_counter() - selection_started, 3),
+            "remote_requested": rpc_proxy is not None,
+            "used_remote": isinstance(testmon_data.db, RemoteDB),
+        }
 
 
 def get_running_as(config):
@@ -535,6 +545,7 @@ class TestmonXdistSync:
         self.await_nodes = 0
         self.sync = sync
         self._selection = None
+        self._collection_start = None
 
     def pytest_configure_node(self, node):
         """Controller side, once per worker: send it what to deselect and how to order.
@@ -547,6 +558,7 @@ class TestmonXdistSync:
         self.await_nodes += 1
 
         if self._selection is None:
+            self._collection_start = time.perf_counter()
             select: TestmonSelect = node.config.pluginmanager.get_plugin(
                 "TestmonSelect"
             )
@@ -561,10 +573,37 @@ class TestmonXdistSync:
 
     def pytest_xdist_node_collection_finished(self, node, ids):  # pylint: disable=invalid-name
         self.await_nodes += -1
-        if self.await_nodes == 0 and self.sync:
+        if self.await_nodes != 0:
+            return
+        collected_at = time.perf_counter()
+        if self.sync:
             node.config.testmon_data.sync_db_fs_tests(
                 retain=set(ids), prune=can_prune_observations(node.config)
             )
+        startup = getattr(node.config, "testmon_startup", None)
+        reporter = node.config.pluginmanager.get_plugin("terminalreporter")
+        if (
+            startup is not None
+            and reporter is not None
+            and self._collection_start is not None
+        ):
+            reporter.write_line(
+                "ci_testmon_startup "
+                + json.dumps(
+                    {
+                        **startup,
+                        "xdist_start_and_collect_seconds": round(
+                            collected_at - self._collection_start, 3
+                        ),
+                        "collection_sync_seconds": round(
+                            time.perf_counter() - collected_at, 3
+                        ),
+                        "collected_items": len(ids),
+                    },
+                    sort_keys=True,
+                )
+            )
+            self._collection_start = None
 
 
 def sort_items_by_duration(items, avg_durations) -> None:

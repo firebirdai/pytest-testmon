@@ -83,6 +83,12 @@ publisher keeps its own key. The manifest producer is responsible for listing
 every input. The runner logs `ci_testmon_proof_usage` with counts for initial
 reuse, later reuse, invalidations, repairs, and the final exit code.
 
+In GitHub Actions, the xdist controller writes one `ci_testmon_startup` line
+after collection. The JSON includes preparation, observation setup, selection,
+worker startup and collection, and collection-sync times in seconds. It records
+whether remote selection was requested and which backend actually supplied the
+selection, along with the collected case count.
+
 ### Track a file read outside Python coverage
 
 Tests on the Firebird client can import the following reader to include a
