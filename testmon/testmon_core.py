@@ -307,7 +307,7 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes
                 *self._initiate_args,
                 {
                     "tm_client_version": TM_CLIENT_VERSION,
-                    "git_head_sha": git_current_head(),
+                    "git_head_sha": git_current_head(self.rootdir),
                     "ci": os.environ.get("CI"),
                 },
             )

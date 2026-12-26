@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+import subprocess
 
 try:
     # Python >= 3.8
@@ -125,17 +126,12 @@ def git_current_branch(path=None):
 
 
 def git_current_head(path=None):
-    path = git_path(path)
-    if not path:
-        return None
-    current_branch = git_current_branch(path)
-    if not current_branch:
-        return None
-    git_branch_file = os.path.join(path, "refs", "heads", current_branch)
     try:
-        with open(git_branch_file, "r", encoding="utf8") as branch_file:
-            head_sha = branch_file.read().strip()
-        return head_sha
-    except FileNotFoundError:
-        pass
-    return None
+        return subprocess.check_output(
+            ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+            cwd=path,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
