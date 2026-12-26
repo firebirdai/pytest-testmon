@@ -439,23 +439,23 @@ class TestmonCollect:
             return
 
         self.reports[report.nodeid][report.when] = report
-        if report.when == "teardown" and hasattr(report, "nodes_files_lines"):
-            if report.nodes_files_lines:
-                test_executions_fingerprints = self.testmon_data.get_tests_fingerprints(
-                    report.nodes_files_lines, self.reports
-                )
-                self.testmon_data.save_test_execution_file_fps(
-                    test_executions_fingerprints
-                )
+        nodes_files_lines = getattr(report, "nodes_files_lines", None)
+        if report.when == "teardown" and nodes_files_lines:
+            self._save_fingerprint_batch(nodes_files_lines)
+            # Other pytest plugins can retain the report after Testmon consumes it.
+            del report.nodes_files_lines
+
+    def _save_fingerprint_batch(self, nodes_files_lines):
+        fingerprints = self.testmon_data.get_tests_fingerprints(
+            nodes_files_lines, self.reports
+        )
+        self.testmon_data.save_test_execution_file_fps(fingerprints)
+        for nodeid in nodes_files_lines:
+            del self.reports[nodeid]
 
     def pytest_keyboard_interrupt(self, excinfo):  # pylint: disable=unused-argument
         if self._running_as == "single":
-            nodes_files_lines = self.testmon.get_batch_coverage_data()
-
-            test_executions_fingerprints = self.testmon_data.get_tests_fingerprints(
-                nodes_files_lines, self.reports
-            )
-            self.testmon_data.save_test_execution_file_fps(test_executions_fingerprints)
+            self._save_fingerprint_batch(self.testmon.get_batch_coverage_data())
             self.testmon.close()
 
     def pytest_sessionfinish(self, session):  # pylint: disable=unused-argument

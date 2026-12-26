@@ -1,3 +1,4 @@
+import json
 import socket
 import sqlite3
 
@@ -48,6 +49,58 @@ def test_filtered_collection_keeps_observations_until_full_collection_confirms_r
         failed=0
     )
     assert observed_names() == {"test/test_pr.py::test_pr"}
+
+
+@pytest.mark.parametrize("workers", [(), ("-n", "2", "--dist", "loadfile")])
+def test_controller_releases_coverage_after_saving_verdicts(pytester, workers):
+    pytester.makepyfile(
+        test_success="def test_success():\n    assert True\n",
+        test_failure="def test_failure():\n    assert False\n",
+    )
+    pytester.makeconftest(
+        """
+        import json
+
+        import pytest
+
+        batches = []
+
+        @pytest.hookimpl(tryfirst=True)
+        def pytest_runtest_logreport(report):
+            if getattr(report, "nodes_files_lines", None):
+                batches.append(report)
+
+        @pytest.hookimpl(trylast=True)
+        def pytest_sessionfinish(session):
+            if hasattr(session.config, "workerinput"):
+                return
+            plugin = session.config.pluginmanager.get_plugin("TestmonCollect")
+            receipt = {
+                "batches": len(batches),
+                "retained_payloads": sum(
+                    bool(getattr(report, "nodes_files_lines", None))
+                    for report in batches
+                ),
+                "pending_reports": len(plugin.reports),
+            }
+            (session.config.rootpath / "controller.json").write_text(json.dumps(receipt))
+        """
+    )
+    pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(
+        passed=1, failed=1
+    )
+    with sqlite3.connect(pytester.path / get_data_file_path()) as database:
+        saved = database.execute(
+            "SELECT test_name, failed FROM test_execution ORDER BY test_name"
+        ).fetchall()
+    assert saved == [
+        ("test_failure.py::test_failure", 1),
+        ("test_success.py::test_success", 0),
+    ]
+    receipt = json.loads((pytester.path / "controller.json").read_text())
+    assert receipt["batches"] > 0
+    assert receipt["retained_payloads"] == 0
+    assert receipt["pending_reports"] == 0
 
 
 @pytest.fixture
