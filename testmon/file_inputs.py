@@ -69,6 +69,7 @@ def read_text(path: str | Path, *, encoding: str = "utf-8") -> str:
 
 
 DIRECTORY_INPUT_PREFIX = "@testmon-glob:"
+CONTENTS_V1 = "contents-v1"
 
 
 def is_explicit_input(name: str) -> bool:
@@ -86,7 +87,9 @@ def _check_pattern(pattern: str) -> None:
         raise ValueError("Use a non-recursive filename pattern for tracked glob inputs")
 
 
-def _matches(directory: Path, pattern: str) -> tuple[list[Path], str | None]:
+def _matches(
+    directory: Path, pattern: str, *, contents: bool = False
+) -> tuple[list[Path], str | None]:
     try:
         paths = sorted(
             path for path in directory.iterdir() if fnmatchcase(path.name, pattern)
@@ -98,13 +101,19 @@ def _matches(directory: Path, pattern: str) -> tuple[list[Path], str | None]:
     for path in paths:
         try:
             kind = stat.S_IFMT(path.lstat().st_mode)
-            target_kind = (
-                stat.S_IFMT(path.stat().st_mode) if stat.S_ISLNK(kind) else kind
-            )
-        except FileNotFoundError:
+            if contents:
+                if kind != stat.S_IFREG:
+                    return paths, None
+                entry = (path.name, kind, _identity(path.read_bytes()))
+            else:
+                target_kind = (
+                    stat.S_IFMT(path.stat().st_mode) if stat.S_ISLNK(kind) else kind
+                )
+                entry = (path.name, kind, target_kind)
+        except OSError:
             # The listing and lookup did not describe a single stable snapshot.
             return paths, None
-        entries.append((path.name, kind, target_kind))
+        entries.append(entry)
     return paths, sha256(
         json.dumps(entries, separators=(",", ":")).encode()
     ).hexdigest()
@@ -120,6 +129,16 @@ def record_input(
 
 def glob_paths(directory: str | Path, pattern: str) -> list[Path]:
     """List matching direct children and record their names and kinds for selection."""
+    return _tracked_glob(directory, pattern, contents=False)
+
+
+def record_file_glob(directory: str | Path, pattern: str) -> None:
+    """Record the contents and names of matching regular files as one dependency."""
+    if active_files.get() is not None:
+        _tracked_glob(directory, pattern, contents=True)
+
+
+def _tracked_glob(directory: str | Path, pattern: str, *, contents: bool) -> list[Path]:
     _check_pattern(pattern)
     path = Path(directory)
     scope = active_files.get()
@@ -130,12 +149,13 @@ def glob_paths(directory: str | Path, pattern: str) -> list[Path]:
     if not lexical.is_relative_to(root) or not _inside(lexical, root):
         observed[FILE_INPUT_PREFIX + "/"] = None
         return _matches(path, pattern)[0]
-    name = DIRECTORY_INPUT_PREFIX + json.dumps(
-        (lexical.relative_to(root).as_posix(), pattern), separators=(",", ":")
-    )
+    fields = [lexical.relative_to(root).as_posix(), pattern]
+    if contents:
+        fields.append(CONTENTS_V1)
+    name = DIRECTORY_INPUT_PREFIX + json.dumps(fields, separators=(",", ":"))
     identity = None
     try:
-        entries, identity = _matches(path, pattern)
+        entries, identity = _matches(path, pattern, contents=contents)
         return entries
     finally:
         record_input(observed, name, identity)
@@ -145,7 +165,12 @@ def input_identity(root: Path, name: str) -> str | None:
     if not name.startswith(DIRECTORY_INPUT_PREFIX):
         return file_identity(root, name)
     try:
-        relative_name, pattern = json.loads(name.removeprefix(DIRECTORY_INPUT_PREFIX))
+        fields = json.loads(name.removeprefix(DIRECTORY_INPUT_PREFIX))
+        if not isinstance(fields, list):
+            return None
+        relative_name, pattern, *mode = fields
+        if mode not in ([], [CONTENTS_V1]):
+            return None
         _check_pattern(pattern)
         relative = Path(relative_name)
     except (ValueError, TypeError):
@@ -154,7 +179,7 @@ def input_identity(root: Path, name: str) -> str | None:
     if relative.is_absolute() or ".." in relative.parts or not _inside(path, root):
         return None
     try:
-        return _matches(path, pattern)[1]
+        return _matches(path, pattern, contents=bool(mode))[1]
     except OSError:
         return None
 

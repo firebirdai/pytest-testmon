@@ -4,6 +4,48 @@ pytest_plugins = ("pytester",)
 
 
 @pytest.mark.parametrize("workers", [(), ("-n", "2", "--dist", "loadfile")])
+def test_content_fingerprint_selects_fixture_dependents(pytester, workers):
+    migrations = pytester.path / "migrations"
+    migrations.mkdir()
+    original = migrations / "first.sql"
+    original.write_text("valid\n")
+    pytester.makeconftest(
+        """
+        from pathlib import Path
+
+        import pytest
+        from testmon.file_inputs import record_file_glob
+
+        @pytest.fixture(scope="session")
+        def schema():
+            folder = Path("migrations")
+            record_file_glob(folder, "*.sql")
+            return {p.name: p.read_text() for p in folder.glob("*.sql")}
+        """
+    )
+    pytester.makepyfile(
+        test_schema="""
+            def test_schema(schema):
+                assert schema == {"first.sql": "valid\\n"}
+        """,
+        test_unrelated="def test_unrelated():\n    assert True\n",
+    )
+    pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(passed=2)
+    pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(passed=0)
+    (migrations / "notes.txt").write_text("outside the graph\n")
+    pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(passed=0)
+    original.write_text("broken\n")
+    pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(failed=1)
+    original.write_text("valid\n")
+    pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(passed=1)
+    new = migrations / "new.sql"
+    new.write_text("valid\n")
+    pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(failed=1)
+    new.unlink()
+    pytester.runpytest_subprocess("--testmon", *workers).assert_outcomes(passed=1)
+
+
+@pytest.mark.parametrize("workers", [(), ("-n", "2", "--dist", "loadfile")])
 def test_directory_membership_selects_only_tests_that_read_it(pytester, workers):
     entries = pytester.path / "workflows"
     entries.mkdir()
