@@ -280,8 +280,13 @@ class ShardedLoadFile(LoadFileScheduling):
         return node.workerinput[WORKER_PLAN]["slot"]
 
     def add_node_collection(
-        self, node: WorkerController, collection: Sequence[str]
+        self,
+        node: WorkerController,
+        collection: Sequence[str],
+        group_names: Sequence[str | None] | None = None,
     ) -> None:
+        # xdist 3.9 forwards loadgroup metadata to every scheduler. We group by file.
+        del group_names
         items = list(collection)
         plan = node.workerinput[WORKER_PLAN]
         if plan["sealed"] and any(
