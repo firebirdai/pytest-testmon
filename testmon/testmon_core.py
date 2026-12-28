@@ -30,6 +30,8 @@ from testmon.common import (
     get_system_packages,
     drop_patch_version,
     git_current_head,
+    git_parent_shas,
+    git_primary_checkout,
 )
 
 from testmon.process_code import (
@@ -302,12 +304,15 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes
 
         self._initiate_args = (self.environment, system_packages, python_version)
         # Initiate execution (controller or single process)
+        head = git_current_head(self.rootdir)
         try:
             result = self.db.initiate_execution(
                 *self._initiate_args,
                 {
                     "tm_client_version": TM_CLIENT_VERSION,
-                    "git_head_sha": git_current_head(self.rootdir),
+                    "git_head_sha": head,
+                    "git_parent_shas": git_parent_shas(head, self.rootdir),
+                    "git_primary": git_primary_checkout(head),
                     "ci": os.environ.get("CI"),
                 },
             )

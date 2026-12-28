@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import re
@@ -135,3 +136,33 @@ def git_current_head(path=None):
         ).strip()
     except (OSError, subprocess.CalledProcessError):
         return None
+
+
+def git_parent_shas(revision: str | None, path=None) -> list[str]:
+    if revision is None:
+        return []
+    try:
+        commit = subprocess.check_output(
+            ["git", "cat-file", "commit", revision],
+            cwd=path,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return []
+    headers = commit.partition(b"\n\n")[0].splitlines()
+    return [line[7:].decode("ascii") for line in headers if line.startswith(b"parent ")]
+
+
+def git_primary_checkout(revision: str | None) -> bool:
+    event_path = os.environ.get("GITHUB_EVENT_PATH")
+    if not revision or not event_path or os.environ.get("GITHUB_EVENT_NAME") != "push":
+        return False
+    try:
+        event = json.loads(Path(event_path).read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(event, dict) or event.get("after") != revision:
+        return False
+    repository = event.get("repository")
+    default_branch = repository.get("default_branch") if isinstance(repository, dict) else None
+    return bool(default_branch and event.get("ref") == f"refs/heads/{default_branch}")
