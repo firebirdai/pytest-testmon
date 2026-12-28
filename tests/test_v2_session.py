@@ -11,13 +11,16 @@ from testmon.v2_session import SessionError, V2Session
 
 
 @contextmanager
-def session_server(status, reply):
+def session_server(status, reply, *, disconnect_first=False):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append((self.path, self.headers["x-api-key"], payload))
+            if disconnect_first and len(calls) == 1:
+                self.close_connection = True
+                return
             body = json.dumps(reply(payload)).encode()
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
@@ -83,3 +86,26 @@ def test_explicit_v2_reports_failed_calls_without_sending_xmlrpc(
             client.determine_tests(3)
 
     assert [path for path, _, _ in calls] == ["/v2/session"]
+
+
+def test_reconnects_when_reading_a_frozen_execution_after_a_disconnect():
+    def reply(payload):
+        return {"jsonrpc": "2.0", "id": payload["id"], "result": {"case": {}}}
+
+    with session_server(200, reply, disconnect_first=True) as (client, calls):
+        assert client.all_test_executions(3) == {"case": {}}
+
+    assert [payload["method"] for _, _, payload in calls] == [
+        "all_test_executions",
+        "all_test_executions",
+    ]
+
+
+def test_does_not_replay_an_upload_after_a_disconnect():
+    with session_server(200, lambda _: {}, disconnect_first=True) as (client, calls):
+        with pytest.raises(
+            SessionError, match="insert_test_file_fps could not complete"
+        ):
+            client.insert_test_file_fps({"case": {}}, 3)
+
+    assert [payload["method"] for _, _, payload in calls] == ["insert_test_file_fps"]

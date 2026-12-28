@@ -34,6 +34,16 @@ class V2Session:
     def close(self) -> None:
         self._connection.close()
 
+    def _exchange(self, method: str, body: bytes) -> bytes:
+        self._connection.request("POST", self._path, body, self._headers)
+        with self._connection.getresponse() as response:
+            payload = response.read()
+            if response.status != 200:
+                raise SessionError(
+                    f"Testmon v2 {method} returned HTTP {response.status}"
+                )
+            return payload
+
     def __getattr__(self, method: str) -> Callable[..., object]:
         if method.startswith("_"):
             raise AttributeError(method)
@@ -47,13 +57,14 @@ class V2Session:
                 allow_nan=False,
             ).encode()
             try:
-                self._connection.request("POST", self._path, body, self._headers)
-                with self._connection.getresponse() as response:
-                    payload = response.read()
-                    if response.status != 200:
-                        raise SessionError(
-                            f"Testmon v2 {method} returned HTTP {response.status}"
-                        )
+                try:
+                    payload = self._exchange(method, body)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    if method != "all_test_executions":
+                        raise
+                    # Collection can outlive the gateway's idle connection.
+                    self.close()
+                    payload = self._exchange(method, body)
                 decoded: object = json.loads(payload)
             except (OSError, http.client.HTTPException, ValueError) as exc:
                 self.close()
