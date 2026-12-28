@@ -897,10 +897,13 @@ def test_a_failure_is_reported_so_the_proof_can_be_withdrawn(monkeypatch):
     calls = []
 
     def reject(operation, payload):
+        if operation == "plan":
+            raise HTTPError("url", 503, "busy", {}, None)
         calls.append((operation, payload["junit"]))
         raise HTTPError("url", 422, "JUnitFailed", {}, None)
 
     monkeypatch.setattr(events, "call", reject)
+    assert events.try_call("plan", {}) is None
     # This runner never claimed the test: a failure still has to reach the server.
     for when in ("setup", "call", "teardown"):
         events.pytest_runtest_logreport(

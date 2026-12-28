@@ -38,6 +38,7 @@ class PendingCertification:
     junit: str
     joined_fingerprint: str | None
     batchable: bool
+    withdrawal: bool
     future: Future
 
 
@@ -151,16 +152,17 @@ class ProofEvents:
         ) as response:
             return json.load(response)
 
-    def try_call(self, operation, payload):
-        """The API response, or None once the API has stopped answering."""
-        if self.unavailable:
+    def try_call(self, operation, payload, *, withdrawal=False):
+        """Avoid optional work during an outage and still report failed proofs."""
+        if self.unavailable and not withdrawal:
             return None
         try:
             return self.call(operation, payload)
         except API_ERRORS as error:
             # A refused request (4xx other than 429) says nothing about the next one.
             code = getattr(error, "code", None)
-            self.unavailable = code is None or code == 429 or code >= 500
+            if not withdrawal:
+                self.unavailable = code is None or code == 429 or code >= 500
             log.warning("Testmon proof %s failed; running tests: %s", operation, error)
             return None
 
@@ -444,6 +446,7 @@ class ProofEvents:
             if failed or nodeid in self.owned
             else self.fingerprints[nodeid],
             batchable=not failed and nodeid in self.owned,
+            withdrawal=failed,
             future=future,
         )
         futures.append(future)
@@ -479,7 +482,14 @@ class ProofEvents:
     def certify_pending(self, batch: list[PendingCertification]):
         if len(batch) == 1:
             item = batch[0]
-            return [self.certify(item.manifest, item.junit, item.joined_fingerprint)]
+            return [
+                self.certify(
+                    item.manifest,
+                    item.junit,
+                    item.joined_fingerprint,
+                    withdrawal=item.withdrawal,
+                )
+            ]
         response = self.try_call(
             "certify-batch",
             {
@@ -509,7 +519,7 @@ class ProofEvents:
             outcomes.append(outcome)
         return outcomes
 
-    def certify(self, manifest, junit, joined_fingerprint):
+    def certify(self, manifest, junit, joined_fingerprint, *, withdrawal=False):
         if joined_fingerprint is not None:
             # Only try for a backup after the worker has run a clean test. The
             # controller's dispatch and the worker's setup never wait for it.
@@ -530,7 +540,9 @@ class ProofEvents:
             ):
                 return None
         return self.try_call(
-            "certify", {"owner": self.owner, "manifest": manifest, "junit": junit}
+            "certify",
+            {"owner": self.owner, "manifest": manifest, "junit": junit},
+            withdrawal=withdrawal,
         )
 
     def unverified_reuse(self):
