@@ -282,7 +282,12 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
             "TestmonCollect",
         )
     if (should_select or should_collect) and config.pluginmanager.hasplugin("xdist"):
-        config.pluginmanager.register(TestmonXdistSync(sync=should_collect))
+        sharded = config.pluginmanager.hasplugin(
+            "testmon.sharded_collection"
+        ) and not os.environ.get("TESTMON_V2_PROOF_REPAIR")
+        config.pluginmanager.register(
+            TestmonXdistSync(sync=should_collect and not sharded)
+        )
 
 
 def pytest_configure(config):

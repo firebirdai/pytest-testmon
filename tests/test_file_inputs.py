@@ -5,6 +5,8 @@ pytest_plugins = ("pytester",)
 
 @pytest.mark.parametrize("workers", [(), ("-n", "2", "--dist", "loadfile")])
 def test_exact_file_and_missing_input_selection(pytester, workers):
+    if workers:
+        pytest.importorskip("xdist")
     values = pytester.path / "values.yaml"
     values.write_text("registry: ghcr.io\n")
     pytester.makepyfile(
@@ -44,6 +46,8 @@ def test_exact_file_and_missing_input_selection(pytester, workers):
 @pytest.mark.parametrize("workers", [(), ("-n", "16", "--dist", "loadfile")])
 @pytest.mark.parametrize("dynamic", [False, True])
 def test_cached_module_fixture_inputs_select_all_consumers(pytester, workers, dynamic):
+    if workers:
+        pytest.importorskip("xdist")
     values = pytester.path / "shared.yaml"
     values.write_text("runner: enigma\n")
     fixture = """

@@ -329,6 +329,8 @@ class ProofEvents:
 
     @pytest.hookimpl(optionalhook=True, tryfirst=True)
     def pytest_xdist_make_scheduler(self, config, log):
+        if config.pluginmanager.hasplugin("testmon.sharded_collection"):
+            return None
         from testmon.proof_scheduler import ProofLoadFileScheduling
 
         return ProofLoadFileScheduling(config, log, self)

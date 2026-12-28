@@ -104,6 +104,8 @@ def test_published_serial_consumer_does_not_claim_a_missing_result(monkeypatch):
 def test_managed_cases_survive_warm_native_selection(
     pytester, monkeypatch, workers, verified
 ):
+    if workers:
+        pytest.importorskip("xdist")
     pytester.makepyfile(
         test_managed="""
             from pathlib import Path
@@ -158,6 +160,7 @@ def test_managed_cases_survive_warm_native_selection(
 def test_file_recipe_preserves_managed_cases_in_a_warm_xdist_collection(
     pytester, monkeypatch
 ):
+    pytest.importorskip("xdist")
     pytester.makepyfile(
         test_managed="def test_selected(): pass\ndef test_filtered_out(): pass",
         test_independent="def test_unmanaged(): pass",
@@ -216,6 +219,7 @@ def test_proof_planning_can_overlap_independent_file(
     from pathlib import Path
     from time import monotonic, sleep
 
+    pytest.importorskip("xdist")
     pytester.makepyfile(
         test_independent="""
             from pathlib import Path
@@ -281,6 +285,7 @@ def test_managed_file_starts_before_later_lookup_completes(
     from pathlib import Path
     from time import monotonic, sleep
 
+    pytest.importorskip("xdist")
     names = [("test_a_ready", "test_start"), ("test_a_ready", "test_end")]
     names.extend(("test_b_cached", f"test_cached_{index}") for index in range(62))
     names.append(("test_c_later", "test_cached"))
@@ -372,6 +377,8 @@ def test_ci_proof_requires_the_checked_out_revision(
 ):
     from hashlib import sha256
     from subprocess import check_output
+
+    pytest.importorskip("xdist")
 
     def git(*arguments):
         return check_output(
@@ -548,17 +555,21 @@ def test_watch_does_not_retry_rejected_credentials(monkeypatch):
 
 @pytest.mark.parametrize("workers", [(), ("-n", "16", "--dist", "loadfile")])
 @pytest.mark.parametrize("fixture_failed", [False, True])
+@pytest.mark.parametrize("fixture_scope", ["module", "session"])
 def test_shared_fixture_must_finalize_before_publishing(
-    pytester, monkeypatch, workers, fixture_failed
+    pytester, monkeypatch, workers, fixture_failed, fixture_scope
 ):
     from pathlib import Path
 
-    fixture = """
+    if workers:
+        pytest.importorskip("xdist")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    fixture = f"""
         from pathlib import Path
         from time import monotonic, sleep
         import pytest
 
-        @pytest.fixture(scope="module")
+        @pytest.fixture(scope="{fixture_scope}")
         def resource():
             yield
             deadline = monotonic() + 3
@@ -641,7 +652,12 @@ def test_shared_fixture_must_finalize_before_publishing(
 
     monkeypatch.setattr(ProofEvents, "call", call)
     result = pytester.runpytest_inprocess(
-        "-p", "testmon.proof_events", *workers, "test_independent.py", "test_fixture.py"
+        *(("-p", "xdist") if workers else ()),
+        "-p",
+        "testmon.proof_events",
+        *workers,
+        "test_independent.py",
+        "test_fixture.py",
     )
     assert result.ret == (
         pytest.ExitCode.TESTS_FAILED if fixture_failed else pytest.ExitCode.OK
@@ -661,6 +677,9 @@ def test_completed_module_fixture_can_publish_during_remaining_work(
 ):
     from pathlib import Path
 
+    if workers:
+        pytest.importorskip("xdist")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     pytester.makepyfile(
         test_closed="""
             from pathlib import Path
@@ -730,7 +749,12 @@ def test_completed_module_fixture_can_publish_during_remaining_work(
 
     monkeypatch.setattr(ProofEvents, "call", call)
     result = pytester.runpytest_inprocess(
-        "-p", "testmon.proof_events", *workers, "test_closed.py", "test_remaining.py"
+        *(("-p", "xdist") if workers else ()),
+        "-p",
+        "testmon.proof_events",
+        *workers,
+        "test_closed.py",
+        "test_remaining.py",
     )
     result.assert_outcomes(passed=3)
 

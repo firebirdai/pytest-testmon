@@ -5,6 +5,8 @@ pytest_plugins = ("pytester",)
 
 @pytest.mark.parametrize("workers", [(), ("-n", "2", "--dist", "loadfile")])
 def test_content_fingerprint_selects_fixture_dependents(pytester, workers):
+    if workers:
+        pytest.importorskip("xdist")
     migrations = pytester.path / "migrations"
     migrations.mkdir()
     original = migrations / "first.sql"
@@ -47,6 +49,8 @@ def test_content_fingerprint_selects_fixture_dependents(pytester, workers):
 
 @pytest.mark.parametrize("workers", [(), ("-n", "2", "--dist", "loadfile")])
 def test_directory_membership_selects_only_tests_that_read_it(pytester, workers):
+    if workers:
+        pytest.importorskip("xdist")
     entries = pytester.path / "workflows"
     entries.mkdir()
     (entries / "first.yml").write_text("checks: true\n")
@@ -75,6 +79,8 @@ def test_directory_membership_selects_only_tests_that_read_it(pytester, workers)
 
 @pytest.mark.parametrize("workers", [(), ("-n", "2", "--dist", "loadfile")])
 def test_collection_membership_cannot_hide_new_parameter_ids(pytester, workers):
+    if workers:
+        pytest.importorskip("xdist")
     entries = pytester.path / "workflows"
     entries.mkdir()
     (entries / "first.yml").write_text("checks: true\n")
