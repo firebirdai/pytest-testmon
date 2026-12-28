@@ -7,14 +7,15 @@ import subprocess
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from collections import Counter, defaultdict, deque
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from http.client import HTTPException
 from itertools import islice
 from pathlib import Path
 from queue import SimpleQueue
 from random import uniform
-from threading import Event
+from threading import Event, Lock
 from time import perf_counter
 from uuid import uuid4
 
@@ -26,6 +27,16 @@ log = logging.getLogger(__name__)
 
 # A down, busy or garbled proof API must never fail a run: the tests just execute.
 API_ERRORS = (OSError, HTTPException, ValueError)
+MAX_CERTIFICATES_PER_REQUEST = 64
+
+
+@dataclass
+class PendingCertification:
+    manifest: dict
+    junit: str
+    joined_fingerprint: str | None
+    batchable: bool
+    future: Future
 
 
 def checkout_matches(root: Path, revision: str) -> bool:
@@ -110,6 +121,9 @@ class ProofEvents:
         self.withdrawals = []
         self.unavailable = False
         self.publisher = ThreadPoolExecutor(max_workers=1)
+        self.pending_certificates: deque[PendingCertification] = deque()
+        self.publisher_lock = Lock()
+        self.publisher_draining = False
         self.requested = set()
         self.only_proofs = False
         self.certified = []
@@ -411,16 +425,78 @@ class ProofEvents:
         )
         if failed:
             ET.SubElement(case, "failure")
-        futures.append(
-            self.publisher.submit(
-                self.certify,
-                manifest,
-                ET.tostring(suite, encoding="unicode"),
-                self.fingerprints[nodeid]
-                if not failed and nodeid not in self.owned
-                else None,
-            )
+        future: Future = Future()
+        pending = PendingCertification(
+            manifest=manifest,
+            junit=ET.tostring(suite, encoding="unicode"),
+            joined_fingerprint=None
+            if failed or nodeid in self.owned
+            else self.fingerprints[nodeid],
+            batchable=not failed and nodeid in self.owned,
+            future=future,
         )
+        futures.append(future)
+        with self.publisher_lock:
+            self.pending_certificates.append(pending)
+            if not self.publisher_draining:
+                self.publisher_draining = True
+                self.publisher.submit(self.drain_certificates)
+
+    def drain_certificates(self):
+        while True:
+            with self.publisher_lock:
+                if not self.pending_certificates:
+                    self.publisher_draining = False
+                    return
+                batch = [self.pending_certificates.popleft()]
+                while (
+                    batch[0].batchable
+                    and len(batch) < MAX_CERTIFICATES_PER_REQUEST
+                    and self.pending_certificates
+                    and self.pending_certificates[0].batchable
+                ):
+                    batch.append(self.pending_certificates.popleft())
+            try:
+                results = self.certify_pending(batch)
+            except Exception as error:
+                for item in batch:
+                    item.future.set_exception(error)
+            else:
+                for item, result in zip(batch, results, strict=True):
+                    item.future.set_result(result)
+
+    def certify_pending(self, batch: list[PendingCertification]):
+        if len(batch) == 1:
+            item = batch[0]
+            return [self.certify(item.manifest, item.junit, item.joined_fingerprint)]
+        response = self.try_call(
+            "certify-batch",
+            {
+                "owner": self.owner,
+                "certificates": [
+                    {"manifest": item.manifest, "junit": item.junit} for item in batch
+                ],
+            },
+        )
+        if response is None:
+            return [None] * len(batch)
+        if not isinstance(response, list) or len(response) != len(batch):
+            raise pytest.UsageError("Incomplete Testmon certification response")
+        outcomes = []
+        for item, result in zip(batch, response, strict=True):
+            if not isinstance(result, dict):
+                raise pytest.UsageError("Invalid Testmon certification response")
+            if result.get("error") in {"NotClaimOwner", "ProofVetoed"}:
+                outcomes.append(None)
+                continue
+            outcome = result.get("outcome")
+            if result.get("error") is not None or not isinstance(outcome, dict):
+                raise pytest.UsageError("Testmon rejected a completed passing result")
+            fingerprint = self.fingerprints.get(item.manifest.get("fact"))
+            if fingerprint is not None and outcome.get("fingerprint") != fingerprint:
+                raise pytest.UsageError("Testmon certified an unexpected fingerprint")
+            outcomes.append(outcome)
+        return outcomes
 
     def certify(self, manifest, junit, joined_fingerprint):
         if joined_fingerprint is not None:

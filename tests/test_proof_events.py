@@ -269,6 +269,11 @@ def test_managed_file_starts_before_later_lookup_completes(
     calls = []
 
     def call(_events, operation, payload):
+        if operation == "certify-batch":
+            return [
+                {"outcome": call(_events, "certify", report)}
+                for report in payload["certificates"]
+            ]
         if operation == "certify":
             return {"state": "certified", "fingerprint": payload["manifest"]["fact"]}
         assert operation == expected_operation
@@ -568,6 +573,11 @@ def test_shared_fixture_must_finalize_before_publishing(
                 {"state": "claimed", "fingerprint": item["fact"]}
                 for item in payload["manifests"]
             ]
+        if operation == "certify-batch":
+            return [
+                {"outcome": call(_events, "certify", report)}
+                for report in payload["certificates"]
+            ]
         assert operation == "certify"
         item = payload["manifest"]
         if "<failure" in payload["junit"]:
@@ -655,6 +665,11 @@ def test_completed_module_fixture_can_publish_during_remaining_work(
             return [
                 {"state": "claimed", "fingerprint": item["fact"]}
                 for item in payload["manifests"]
+            ]
+        if operation == "certify-batch":
+            return [
+                {"outcome": call(_events, "certify", report)}
+                for report in payload["certificates"]
             ]
         assert operation == "certify" and "<failure" not in payload["junit"]
         item = payload["manifest"]
@@ -744,6 +759,61 @@ def test_only_clean_passes_are_published(monkeypatch, outcome):
         events.pytest_runtest_logreport(report)
     events.pytest_sessionfinish(SimpleNamespace(exitstatus=0))
     assert calls == []
+
+
+def test_ready_passes_batch_without_holding_the_first_proof(monkeypatch):
+    from threading import Event
+
+    manifests = {
+        name: {"fact": name, "classname": "example", "name": name}
+        for name in ("first", "second", "third", "failed", "last")
+    }
+    events = ProofEvents("http://localhost/v2/proofs", "test-key", manifests)
+    events.owned.update(manifests)
+    events.fingerprints.update({name: name for name in manifests})
+    first_started = Event()
+    release_first = Event()
+    calls = []
+
+    def call(operation, payload):
+        if operation == "certify-batch":
+            facts = [batch["manifest"]["fact"] for batch in payload["certificates"]]
+            calls.append((operation, facts))
+            return [
+                {
+                    "error": None,
+                    "outcome": {"state": "certified", "fingerprint": "second"},
+                },
+                {"error": "ProofVetoed", "outcome": None},
+            ]
+        fact = payload["manifest"]["fact"]
+        calls.append((operation, fact))
+        if fact == "first":
+            first_started.set()
+            assert release_first.wait(3)
+        if fact == "failed":
+            assert "<failure" in payload["junit"]
+            return {"state": "withdrawn", "fingerprint": fact}
+        return {"state": "certified", "fingerprint": fact}
+
+    monkeypatch.setattr(events, "call", call)
+    events.publish(events.reports, "first")
+    try:
+        assert first_started.wait(3)
+        for name in ("second", "third"):
+            events.publish(events.reports, name)
+        events.publish(events.withdrawals, "failed", failed=True)
+        events.publish(events.reports, "last")
+    finally:
+        release_first.set()
+    events.pytest_sessionfinish(SimpleNamespace(exitstatus=1))
+    assert calls == [
+        ("certify", "first"),
+        ("certify-batch", ["second", "third"]),
+        ("certify", "failed"),
+        ("certify", "last"),
+    ]
+    assert events.certified == ["first", "second", "last"]
 
 
 def test_a_failure_is_reported_so_the_proof_can_be_withdrawn(monkeypatch):
