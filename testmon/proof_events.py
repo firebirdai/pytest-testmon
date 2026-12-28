@@ -114,6 +114,7 @@ class ProofEvents:
         self.only_proofs = False
         self.certified = []
         self.fingerprints = {}
+        self.ineligible = set()
         self.available = set()
         self.initial_lookup_hits = set()
         self.initial_lookup_seconds = 0.0
@@ -190,6 +191,7 @@ class ProofEvents:
             else:
                 eligible = []
             if len(eligible) != len(requested):
+                self.ineligible.update(set(requested).difference(eligible))
                 log.warning(
                     "Running %d managed tests without proofs because the CI checkout did not match",
                     len(requested) - len(eligible),
@@ -398,7 +400,7 @@ class ProofEvents:
                 self.publish(self.reports, report.nodeid)
 
     def publish(self, futures, nodeid, failed=False):
-        if self.published:
+        if self.published or nodeid in self.ineligible:
             return
         manifest = self.manifests[nodeid]
         suite = ET.Element("testsuite", {"tests": "1"})
@@ -556,8 +558,7 @@ def create_events(environment, manifest, root):
     source = environment.get("TESTMON_V2_PROOF_SOURCE", "project")
     ci_checkout = None
     if (
-        source == "published"
-        and environment.get("GITHUB_ACTIONS") == "true"
+        environment.get("GITHUB_ACTIONS") == "true"
         and environment.get("TESTMON_BACKEND") == "net"
     ):
         ci_checkout = (root, environment.get("GITHUB_SHA", ""))

@@ -295,8 +295,11 @@ def test_managed_file_starts_before_later_lookup_completes(pytester, monkeypatch
         "ignored",
     ],
 )
-def test_ci_published_proof_requires_the_checked_out_revision(
-    pytester, monkeypatch, checkout
+@pytest.mark.parametrize(
+    "source, operation", [("project", "plan"), ("published", "lookup")]
+)
+def test_ci_proof_requires_the_checked_out_revision(
+    pytester, monkeypatch, checkout, source, operation
 ):
     from hashlib import sha256
     from subprocess import check_output
@@ -387,7 +390,7 @@ def test_ci_published_proof_requires_the_checked_out_revision(
     )
     monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(path))
     monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
-    monkeypatch.setenv("TESTMON_V2_PROOF_SOURCE", "published")
+    monkeypatch.setenv("TESTMON_V2_PROOF_SOURCE", source)
     receipt = pytester.path.with_name(f"{pytester.path.name}-receipt.json")
     monkeypatch.setenv("TESTMON_V2_PROOF_RECEIPT", str(receipt))
     monkeypatch.setenv("TMNET_API_KEY", "test-key")
@@ -398,7 +401,9 @@ def test_ci_published_proof_requires_the_checked_out_revision(
 
     def call(_events, operation, payload):
         requests.append(operation)
-        return [{"fingerprint": "test-proof", "evidence": "verified"}]
+        return [
+            {"state": "reused", "fingerprint": "test-proof", "evidence": "verified"}
+        ]
 
     monkeypatch.setattr(ProofEvents, "call", call)
     result = pytester.runpytest_inprocess(
@@ -410,10 +415,10 @@ def test_ci_published_proof_requires_the_checked_out_revision(
         failed=int(checkout in {"dirty", "stale", "untracked"}),
     )
     expected_requests = {
-        "matching": ["lookup", "lookup"],
-        "ignored": ["lookup", "lookup"],
-        "dirty-during": ["lookup"],
-        "untracked-during": ["lookup"],
+        "matching": [operation, operation],
+        "ignored": [operation, operation],
+        "dirty-during": [operation],
+        "untracked-during": [operation],
     }
     assert requests == expected_requests.get(checkout, [])
     assert json.loads(receipt.read_text())["invalidated"] == (
