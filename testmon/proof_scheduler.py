@@ -45,8 +45,8 @@ class ProofLoadFileScheduling(LoadFileScheduling):
             groups: dict[str, deque[str]] = {}
             for nodeid in self.collection:
                 groups.setdefault(self._split_scope(nodeid), deque()).append(nodeid)
-            if self.events.published and self.config.option.loadscopereorder:
-                self._plan_published(groups)
+            if self.config.option.loadscopereorder:
+                self._plan_incrementally(groups)
             else:
                 self.events.plan(self.collection)
             self._unassigned.extend(self._order_file_groups(groups))
@@ -55,7 +55,7 @@ class ProofLoadFileScheduling(LoadFileScheduling):
         for node in self.nodes:
             self._reschedule(node)
 
-    def _plan_published(self, groups: dict[str, deque[str]]) -> None:
+    def _plan_incrementally(self, groups: dict[str, deque[str]]) -> None:
         waiting = {
             scope: sum(case in self.events.manifests for case in cases)
             for scope, cases in groups.items()
@@ -67,7 +67,9 @@ class ProofLoadFileScheduling(LoadFileScheduling):
                 scope = self._split_scope(name)
                 waiting[scope] -= 1
                 if waiting[scope] == 0:
-                    ready[scope] = groups.pop(scope)
+                    cases = groups[scope]
+                    if self.events.published or not self._awaiting_proofs(cases):
+                        ready[scope] = groups.pop(scope)
             self._start_ready_files(ready)
 
         self.events.plan(
@@ -88,10 +90,18 @@ class ProofLoadFileScheduling(LoadFileScheduling):
         self._unassigned.extend(self._order_file_groups(ready))
         self._priming_workers = True
         try:
-            for worker in self.nodes:
+            for worker in sorted(
+                self.nodes, key=lambda node: self._pending_of(self.assigned_work[node])
+            ):
                 self._reschedule(worker)
         finally:
             self._priming_workers = False
+
+    def _awaiting_proofs(self, cases: deque[str]) -> bool:
+        return all(
+            node in self.events.joined or node in self.events.available
+            for node in cases
+        )
 
     def _order_file_groups(
         self, groups: dict[str, deque[str]]
@@ -100,10 +110,7 @@ class ProofLoadFileScheduling(LoadFileScheduling):
             group: tuple[str, deque[str]],
         ) -> tuple[bool, int, bool, int, bytes]:
             scope, cases = group
-            awaiting_proofs = all(
-                node in self.events.joined or node in self.events.available
-                for node in cases
-            )
+            awaiting_proofs = self._awaiting_proofs(cases)
             if not self.config.option.loadscopereorder:
                 return awaiting_proofs, 0, False, 0, b""
             count = len(cases)

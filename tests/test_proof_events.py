@@ -156,7 +156,12 @@ def test_managed_cases_survive_warm_native_selection(
 
 
 @pytest.mark.parametrize("reorder", [False, True])
-def test_published_lookup_can_overlap_independent_file(pytester, monkeypatch, reorder):
+@pytest.mark.parametrize(
+    "source, expected_operation", [("published", "lookup"), ("project", "plan")]
+)
+def test_proof_planning_can_overlap_independent_file(
+    pytester, monkeypatch, reorder, source, expected_operation
+):
     from pathlib import Path
     from time import monotonic, sleep
 
@@ -191,12 +196,12 @@ def test_published_lookup_can_overlap_independent_file(pytester, monkeypatch, re
     )
     monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(path))
     monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
-    monkeypatch.setenv("TESTMON_V2_PROOF_SOURCE", "published")
+    monkeypatch.setenv("TESTMON_V2_PROOF_SOURCE", source)
     monkeypatch.setenv("TMNET_API_KEY", "test-key")
     calls = []
 
     def call(_events, operation, payload):
-        assert operation == "lookup"
+        assert operation == expected_operation
         calls.append(operation)
         if len(calls) == 1:
             started = Path("independent-started")
@@ -205,7 +210,7 @@ def test_published_lookup_can_overlap_independent_file(pytester, monkeypatch, re
                 while not started.is_file() and monotonic() < deadline:
                     sleep(0.01)
             assert started.is_file() is reorder
-        return [{"fingerprint": node, "evidence": "verified"}]
+        return [{"fingerprint": node, "evidence": "verified", "state": "reused"}]
 
     monkeypatch.setattr(ProofEvents, "call", call)
     options = [] if reorder else ["--no-loadscope-reorder"]
@@ -213,10 +218,15 @@ def test_published_lookup_can_overlap_independent_file(pytester, monkeypatch, re
         "-p", "testmon.proof_events", "-n", "16", "--dist", "loadfile", *options
     )
     result.assert_outcomes(passed=2)
-    assert calls == ["lookup", "lookup"]
+    assert calls == [expected_operation] * 2
 
 
-def test_managed_file_starts_before_later_lookup_completes(pytester, monkeypatch):
+@pytest.mark.parametrize(
+    "source, expected_operation", [("published", "lookup"), ("project", "plan")]
+)
+def test_managed_file_starts_before_later_lookup_completes(
+    pytester, monkeypatch, source, expected_operation
+):
     from pathlib import Path
     from time import monotonic, sleep
 
@@ -254,12 +264,14 @@ def test_managed_file_starts_before_later_lookup_completes(pytester, monkeypatch
     path.write_text(json.dumps(manifest))
     monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(path))
     monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
-    monkeypatch.setenv("TESTMON_V2_PROOF_SOURCE", "published")
+    monkeypatch.setenv("TESTMON_V2_PROOF_SOURCE", source)
     monkeypatch.setenv("TMNET_API_KEY", "test-key")
     calls = []
 
     def call(_events, operation, payload):
-        assert operation == "lookup"
+        if operation == "certify":
+            return {"state": "certified", "fingerprint": payload["manifest"]["fact"]}
+        assert operation == expected_operation
         calls.append(len(payload["manifests"]))
         if len(calls) == 2:
             started = Path("managed-started")
@@ -271,6 +283,7 @@ def test_managed_file_starts_before_later_lookup_completes(pytester, monkeypatch
             {
                 "fingerprint": item["fact"],
                 "evidence": None if item["classname"] == "test_a_ready" else "verified",
+                "state": "claimed" if item["classname"] == "test_a_ready" else "reused",
             }
             for item in payload["manifests"]
         ]
