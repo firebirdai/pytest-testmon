@@ -22,6 +22,8 @@ from uuid import uuid4
 import pytest
 from _pytest.junitxml import mangle_test_address
 
+from testmon.proof_manifest import expand_file_manifests, valid_manifest
+
 
 log = logging.getLogger(__name__)
 
@@ -102,6 +104,7 @@ class ProofEvents:
         self.endpoint = endpoint.rstrip("/")
         self.key = key
         self.manifests = manifest
+        self.managed_files = {key for key in manifest if "::" not in key}
         self.published = published
         self.ci_checkout = ci_checkout
         self.owner = uuid4().hex
@@ -172,7 +175,13 @@ class ProofEvents:
             return "reused" if result.get("evidence") else "joined"
         return result.get("state")
 
+    def bind_collection(self, nodeids):
+        if self.managed_files:
+            self.manifests = expand_file_manifests(self.manifests, nodeids)
+            self.managed_files.clear()
+
     def plan(self, nodeids, *, before_lookup=None, after_lookup=None):
+        self.bind_collection(nodeids)
         collected = set(nodeids)
         self.collected_files = Counter(
             nodeid.partition("::")[0] for nodeid in collected
@@ -676,14 +685,10 @@ def pytest_configure(config):
         )
     try:
         manifest = json.loads(Path(path).read_text(encoding="utf-8"))
-        if not isinstance(manifest, dict) or not all(
-            isinstance(node, str)
-            and isinstance(value, dict)
-            and {"scope", "fact", "recipe", "revision", "classname", "name", "inputs"}
-            <= value.keys()
-            for node, value in manifest.items()
-        ):
-            raise ValueError("expected manifests keyed by pytest node ID")
+        if not valid_manifest(manifest):
+            raise ValueError(
+                "expected proof entries keyed by pytest node ID or Python file"
+            )
     except (OSError, ValueError) as error:
         raise pytest.UsageError(f"Invalid v2 proof manifest: {error}") from error
     config.pluginmanager.register(

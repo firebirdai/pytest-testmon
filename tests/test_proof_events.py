@@ -155,6 +155,57 @@ def test_managed_cases_survive_warm_native_selection(
     assert requests == (["lookup", "lookup"] if verified else ["lookup"])
 
 
+def test_file_recipe_preserves_managed_cases_in_a_warm_xdist_collection(
+    pytester, monkeypatch
+):
+    pytester.makepyfile(
+        test_managed="def test_selected(): pass\ndef test_filtered_out(): pass",
+        test_independent="def test_unmanaged(): pass",
+    )
+    workers = ("--testmon", "--testmon-forceselect", "-n", "16", "--dist", "loadfile")
+    pytester.runpytest_inprocess(*workers).assert_outcomes(passed=3)
+    pytester.runpytest_inprocess(*workers).assert_outcomes(passed=0)
+
+    recipe = {
+        "scope": "managed-file",
+        "recipe": "complete-test-file",
+        "revision": "test",
+        "inputs": [{"path": "whole-file-context", "digest": "example"}],
+    }
+    manifest = pytester.path / "manifest.json"
+    manifest.write_text(json.dumps({"test_managed.py": recipe}))
+    monkeypatch.setenv("TESTMON_V2_PROOF_MANIFEST", str(manifest))
+    monkeypatch.setenv("TESTMON_V2_PROOF_URL", "http://127.0.0.1")
+    monkeypatch.setenv("TMNET_API_KEY", "test-key")
+    calls = []
+
+    def call(_events, operation, payload):
+        calls.append((operation, payload))
+        return (
+            [{"state": "claimed", "fingerprint": "selected"}]
+            if operation == "plan"
+            else {
+                "state": "certified",
+                "fingerprint": "selected",
+            }
+        )
+
+    monkeypatch.setattr(ProofEvents, "call", call)
+    result = pytester.runpytest_inprocess(
+        *workers, "-p", "testmon.proof_events", "-k", "test_selected"
+    )
+    result.assert_outcomes(passed=1)
+    assert [operation for operation, _ in calls] == ["plan", "certify"]
+    assert calls[0][1]["manifests"] == [
+        {
+            **recipe,
+            "fact": "test_managed.py::test_selected",
+            "classname": "test_managed",
+            "name": "test_selected",
+        }
+    ]
+
+
 @pytest.mark.parametrize("reorder", [False, True])
 @pytest.mark.parametrize(
     "source, expected_operation", [("published", "lookup"), ("project", "plan")]

@@ -12,14 +12,25 @@ from testmon import proof_events, proof_runner
 
 @pytest.mark.parametrize("repair_passed", [True, False])
 @pytest.mark.parametrize("primary_failed", [True, False])
+@pytest.mark.parametrize("file_recipe", [True, False])
 def test_repairs_only_invalidated_nodes_and_preserves_both_reports(
-    tmp_path, repair_passed, primary_failed, capsys
+    tmp_path, repair_passed, primary_failed, file_recipe, capsys
 ):
     case = "test_sample.py::test_repair"
     manifest = tmp_path / "manifest.json"
-    manifest.write_text(
-        json.dumps({case: {"classname": "test_sample", "name": "test_repair"}})
+    entries = (
+        {
+            "test_sample.py": {
+                "scope": "test",
+                "recipe": "fixture",
+                "revision": "test",
+                "inputs": [],
+            }
+        }
+        if file_recipe
+        else {case: {"classname": "test_sample", "name": "test_repair"}}
     )
+    manifest.write_text(json.dumps(entries))
     receipt = tmp_path / "proof.json"
     junit = tmp_path / "junit.xml"
 

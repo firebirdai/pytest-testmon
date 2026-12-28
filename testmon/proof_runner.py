@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
 from testmon.proof_events import create_events
+from testmon.proof_manifest import expand_file_manifests
 
 
 def case_identity(case: ElementTree.Element) -> tuple[str | None, str | None]:
@@ -120,7 +121,10 @@ def run(args: list[str], junit: Path) -> int:
         invalidated = receipt["invalidated"]
         code = initial.returncode
         if code == 1 and invalidated:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest = expand_file_manifests(
+                json.loads(manifest_path.read_text(encoding="utf-8")),
+                [*receipt["reused"], *invalidated],
+            )
             code = repair_proofs(command, env, junit, receipt, manifest, scratch)
         if destination:
             Path(destination).write_text(

@@ -39,6 +39,7 @@ class ProofLoadFileScheduling(LoadFileScheduling):
             if not self._check_nodes_have_same_collection():
                 return
             self.collection = list(next(iter(self.registered_collections.values())))
+            self.events.bind_collection(self.collection)
             self._indices = {
                 nodeid: index for index, nodeid in enumerate(self.collection)
             }

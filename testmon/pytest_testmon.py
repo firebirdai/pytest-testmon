@@ -640,12 +640,15 @@ class TestmonSelect:
         if proofs is None or not proofs.manifests:
             return
         managed = proofs.manifests.keys()
-        files = {home_file(name) for name in managed}
+        file_recipes = proofs.managed_files
+        files = {home_file(name) for name in managed} | file_recipes
         self.deselected_files = [
             path for path in self.deselected_files if path not in files
         ]
         self.deselected_tests = [
-            name for name in self.deselected_tests if name not in managed
+            name
+            for name in self.deselected_tests
+            if name not in managed and home_file(name) not in file_recipes
         ]
 
     def pytest_sessionstart(self):

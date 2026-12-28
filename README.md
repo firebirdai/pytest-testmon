@@ -33,12 +33,19 @@ Please <a href="https://www.testmon.net/">SIGN UP</a> and we'll contact you shor
 The existing native Testmon protocol stays enabled. On a runner that has the
 reviewed v2 server deployment, load `-p testmon.proof_events` and set
 `TESTMON_V2_PROOF_URL`, `TESTMON_V2_PROOF_MANIFEST`, and the existing
-`TMNET_API_KEY`. The manifest maps exact pytest node IDs to their full proof
-input declarations. Each fact must equal its node ID and its classname and name
-must match the pytest JUnit identity. The pilot supports serial pytest and xdist
-with `--dist loadfile`. The xdist controller plans and publishes results once
-for all its workers. CI must collect the declared nodes. Use an
-explicit target and `--testmon-noselect` for that target.
+`TMNET_API_KEY`. Each manifest entry is keyed by a pytest node ID or a relative
+Python test file path. For a node ID, declare `scope`, `recipe`, `revision`,
+`inputs`, `fact`, `classname`, and `name`. The fact equals the node ID and the
+classname and name match the pytest JUnit identity. CI must collect explicitly
+declared node IDs.
+
+A file entry declares `scope`, `recipe`, `revision`, and `inputs`. Pytest
+supplies the identities of the cases it collects from that file. The declared
+inputs must cover every case that can be selected from the file, including
+shared fixtures, discovered resources and the execution environment. Use an
+explicit node entry when its inputs differ. The client supports serial pytest
+and xdist with `--dist loadfile`. The xdist controller plans and publishes
+results for all its workers.
 
 A result can be reused when the server has a verified certificate. This
 controller observes joined proofs in the background. Each file stays on one
