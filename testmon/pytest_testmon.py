@@ -4,7 +4,6 @@ Main module of testmon pytest plugin.
 """
 
 import time
-import xmlrpc.client
 import os
 
 from collections import defaultdict
@@ -27,7 +26,6 @@ from testmon.testmon_core import (
     get_test_execution_class_name,
     get_test_execution_module_name,
     cached_relpath,
-    timeout_transport,
     REMOTE_TIMEOUT,
 )
 from testmon import configure
@@ -121,14 +119,13 @@ def pytest_addoption(parser):
         action="store_true",
         dest="tmnet",
         help=(
-            "Use tmnet cloud for storage instead of .testmondata file used by --testmon (see https://www.testmon.net)."
+            "Use the configured Testmon server for storage instead of the local .testmondata file."
         ),
     )
     group.addoption(
         "--tmnet-transport",
-        choices=("xmlrpc", "v2"),
-        default="xmlrpc",
-        help="Session transport used with --tmnet.",
+        choices=("v2",),
+        help="Explicitly select the v2 session transport used by --tmnet.",
     )
 
     parser.addini("environment_expression", "environment expression", default="")
@@ -178,9 +175,9 @@ def init_testmon_data(config: Config):
     if config.testmon_config.tmnet or getattr(config, "tmnet", None):
         rpc_proxy = getattr(config, "tmnet", None)
 
-        if not url:
-            url = "https://api1.testmon.net/"
         if not rpc_proxy:
+            if not url:
+                raise pytest.UsageError("tmnet_url is required when using --tmnet")
             tmnet_api_key = config.getini("tmnet_api_key")
             if "TMNET_API_KEY" in os.environ:
                 if tmnet_api_key:
@@ -198,16 +195,7 @@ def init_testmon_data(config: Config):
                     "Please set it in pytest.ini, pyproject.toml, or as an environment variable. "
                 )
 
-            if transport == "v2":
-                rpc_proxy = V2Session(url, tmnet_api_key.strip(), REMOTE_TIMEOUT)
-            else:
-                rpc_proxy = xmlrpc.client.ServerProxy(
-                    url,
-                    allow_none=True,
-                    transport=timeout_transport(
-                        url, headers=[("x-api-key", tmnet_api_key.strip())]
-                    ),
-                )
+            rpc_proxy = V2Session(url, tmnet_api_key.strip(), REMOTE_TIMEOUT)
 
     testmon_data: TestmonData = TestmonData.for_local_run(
         rootdir=str(config.rootpath),

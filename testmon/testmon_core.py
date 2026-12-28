@@ -175,26 +175,6 @@ REMOTE_ERRORS = (OSError, xmlrpc.client.Error, http.client.HTTPException, ExpatE
 REMOTE_TIMEOUT = 60  # seconds, for the connect and for each read
 
 
-def timeout_transport(url, headers=()):
-    """An xmlrpc transport for `url` that gives up after REMOTE_TIMEOUT instead of hanging.
-
-    ServerProxy ignores its own `headers` when given a transport, so they come here.
-    """
-    base = (
-        xmlrpc.client.SafeTransport
-        if url.startswith("https")
-        else xmlrpc.client.Transport
-    )
-
-    class TimeoutTransport(base):
-        def make_connection(self, host):
-            connection = super().make_connection(host)
-            connection.timeout = REMOTE_TIMEOUT
-            return connection
-
-    return TimeoutTransport(headers=headers)
-
-
 class RemoteDB:
     """testmon.net (an xmlrpc proxy) behind the interface of db.DB.
 

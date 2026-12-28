@@ -28,10 +28,12 @@ You can start using the full functionality whenever the reliability and time sav
 Please <a href="https://www.testmon.net/">SIGN UP</a> and we'll contact you shortly.
 
 
-### Firebird v2 proof trial
+### Firebird v2 sessions and proofs
 
-The existing native Testmon protocol stays enabled. On a runner that has the
-reviewed v2 server deployment, load `-p testmon.proof_events` and set
+Remote selection uses the v2 session API. Run pytest with `--tmnet`, set
+`tmnet_url` to the deployed Testmon server's base URL, and provide
+`TMNET_API_KEY`. On a runner publishing shared proofs, load
+`-p testmon.proof_events` and set
 `TESTMON_V2_PROOF_URL`, `TESTMON_V2_PROOF_MANIFEST`, and the existing
 `TMNET_API_KEY`. Each manifest entry is keyed by a pytest node ID or a relative
 Python test file path. For a node ID, declare `scope`, `recipe`, `revision`,
