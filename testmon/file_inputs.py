@@ -3,6 +3,7 @@
 from contextvars import ContextVar
 from fnmatch import fnmatchcase
 from hashlib import sha256
+from inspect import currentframe
 import json
 import os
 from pathlib import Path
@@ -10,9 +11,32 @@ import stat
 
 LEGACY_FILE_INPUT_PREFIX = "@testmon-file:"
 FILE_INPUT_PREFIX = "@testmon-file-v2:"
-active_files: ContextVar[tuple[Path, dict[str, str | None]] | None] = ContextVar(
-    "testmon_active_files", default=None
+FileInputs = dict[str, str | None]
+FileInputScope = tuple[Path, FileInputs]
+collect_import_inputs: ContextVar[dict[str, FileInputs] | None] = ContextVar(
+    "testmon_collect_import_inputs", default=None
 )
+
+
+class _ActiveFileInputs:
+    """Share pytest's current scope with threads in the same worker process."""
+
+    def __init__(self) -> None:
+        self._scope: FileInputScope | None = None
+
+    def get(self) -> FileInputScope | None:
+        return self._scope
+
+    def set(self, scope: FileInputScope) -> FileInputScope | None:
+        previous = self._scope
+        self._scope = scope
+        return previous
+
+    def reset(self, previous: FileInputScope | None) -> None:
+        self._scope = previous
+
+
+active_files = _ActiveFileInputs()
 
 
 def _identity(data: bytes | None) -> str:
@@ -54,7 +78,7 @@ def read_text(path: str | Path, *, encoding: str = "utf-8") -> str:
         name = FILE_INPUT_PREFIX + lexical.relative_to(root).as_posix()
     else:
         # An input outside the checkout can never authorize a skip.
-        observed[FILE_INPUT_PREFIX + "/"] = None
+        record_input(observed, FILE_INPUT_PREFIX + "/", None)
         return target.read_text(encoding=encoding)
     identity = None
     try:
@@ -97,7 +121,7 @@ def _matches(
     except (FileNotFoundError, NotADirectoryError):
         return [], _identity(None)
 
-    entries = []
+    entries: list[tuple[str, int, str | int]] = []
     for path in paths:
         try:
             kind = stat.S_IFMT(path.lstat().st_mode)
@@ -119,35 +143,60 @@ def _matches(
     ).hexdigest()
 
 
-def record_input(
-    observed: dict[str, str | None], name: str, identity: str | None
-) -> None:
+def _merge_input(observed: FileInputs, name: str, identity: str | None) -> None:
     if observed.setdefault(name, identity) != identity:
         # No single input identity describes both reads.
         observed[name] = None
 
 
+def record_input(observed: FileInputs, name: str, identity: str | None) -> None:
+    _merge_input(observed, name, identity)
+    modules = collect_import_inputs.get()
+    if modules is None:
+        return
+    scope = active_files.get()
+    if scope is None:
+        return
+    root, _ = scope
+    frame = currentframe()
+    while frame is not None:
+        if frame.f_code.co_name == "<module>":
+            path = Path(frame.f_code.co_filename)
+            if path.suffix == ".py" and path.is_relative_to(root):
+                module = path.relative_to(root).as_posix()
+                _merge_input(modules.setdefault(module, {}), name, identity)
+                return
+        frame = frame.f_back
+
+
 def glob_paths(directory: str | Path, pattern: str) -> list[Path]:
     """List matching direct children and record their names and kinds for selection."""
-    return _tracked_glob(directory, pattern, contents=False)
+    return _tracked_glob(directory, pattern, active_files.get(), contents=False)
+
+
+def record_directory_scan(directory: Path, scope: FileInputScope) -> None:
+    """Record an audited directory enumeration in its original test scope."""
+    _ = _tracked_glob(directory, "*", scope, contents=False)
 
 
 def record_file_glob(directory: str | Path, pattern: str) -> None:
     """Record the contents and names of matching regular files as one dependency."""
-    if active_files.get() is not None:
-        _tracked_glob(directory, pattern, contents=True)
+    scope = active_files.get()
+    if scope is not None:
+        _ = _tracked_glob(directory, pattern, scope, contents=True)
 
 
-def _tracked_glob(directory: str | Path, pattern: str, *, contents: bool) -> list[Path]:
+def _tracked_glob(
+    directory: str | Path, pattern: str, scope: FileInputScope | None, *, contents: bool
+) -> list[Path]:
     _check_pattern(pattern)
     path = Path(directory)
-    scope = active_files.get()
     if scope is None:
         return _matches(path, pattern)[0]
     root, observed = scope
     lexical = Path(os.path.abspath(path))
     if not lexical.is_relative_to(root) or not _inside(lexical, root):
-        observed[FILE_INPUT_PREFIX + "/"] = None
+        record_input(observed, FILE_INPUT_PREFIX + "/", None)
         return _matches(path, pattern)[0]
     fields = [lexical.relative_to(root).as_posix(), pattern]
     if contents:
@@ -165,11 +214,15 @@ def input_identity(root: Path, name: str) -> str | None:
     if not name.startswith(DIRECTORY_INPUT_PREFIX):
         return file_identity(root, name)
     try:
-        fields = json.loads(name.removeprefix(DIRECTORY_INPUT_PREFIX))
+        fields: object = json.loads(name.removeprefix(DIRECTORY_INPUT_PREFIX))
         if not isinstance(fields, list):
             return None
         relative_name, pattern, *mode = fields
-        if mode not in ([], [CONTENTS_V1]):
+        if (
+            not isinstance(relative_name, str)
+            or not isinstance(pattern, str)
+            or mode not in ([], [CONTENTS_V1])
+        ):
             return None
         _check_pattern(pattern)
         relative = Path(relative_name)

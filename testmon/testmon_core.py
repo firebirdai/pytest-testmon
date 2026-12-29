@@ -45,7 +45,13 @@ from testmon.process_code import (
     Module,
 )
 from testmon.imports import ImportGraph, NameGraph
-from testmon.file_inputs import input_checksums, input_identity, is_explicit_input
+from testmon.file_inputs import (
+    FileInputs,
+    input_checksums,
+    input_identity,
+    is_explicit_input,
+    record_input,
+)
 from testmon.runtime_inputs import OPAQUE
 from testmon.v2_session import V2Session
 
@@ -69,6 +75,7 @@ from testmon.stores import (  # pylint: disable=unused-import
 FINGERPRINT_VERSION = 2
 
 TEST_BATCH_SIZE = 250
+FIXTURE_CONTEXT_PREFIX = "@testmon-fixture:"
 
 CHECKUMS_ARRAY_TYPE = "I"
 DB_FILENAME = ".testmondata"
@@ -970,7 +977,10 @@ class TestmonCollector:
         self.rootdir = rootdir
         self.import_graph = ImportGraph(rootdir, source_tree)
         self.input_root = Path(rootdir).resolve()
-        self.file_inputs: dict[str, dict[str, str | None]] = {}
+        self.file_inputs: dict[str, FileInputs] = {}
+        self.import_inputs: dict[str, FileInputs] = {}
+        self.fixture_coverage: dict[str, dict[str, set[int]]] = {}
+        self.skipped_fixture_setups: set[str] = set()
         self.streaming = streaming
         self.last_flush = monotonic()
         self.current_context = ""
@@ -1125,12 +1135,39 @@ class TestmonCollector:
             self.batched_test_names = set()
             self.last_flush = monotonic()
             for name, covered in nodes_files_lines.items():
+                for filename, lines in self.fixture_coverage.get(name, {}).items():
+                    covered.setdefault(filename, set()).update(lines)
                 covered.update(self.file_inputs.get(name, {}))
+            self.fixture_coverage.clear()
+            self.skipped_fixture_setups.clear()
             self.file_inputs.clear()
         return nodes_files_lines
 
+    def add_fixture_coverage(self, nodeid: str, fixture_coverage: dict[str, set[int]]):
+        covered = self.fixture_coverage.setdefault(nodeid, {})
+        for filename, lines in fixture_coverage.items():
+            covered.setdefault(filename, set()).update(lines)
+
     def nodes_imports(self, nodes_files_lines):
-        return self.import_graph.nodes_imports(nodes_files_lines)
+        imports = self.import_graph.nodes_imports(nodes_files_lines)
+        if self.import_inputs:
+            sources_by_module: dict[str, set[str]] = {}
+            for covered in nodes_files_lines.values():
+                sources = set()
+                for module in covered:
+                    if is_explicit_input(module):
+                        continue
+                    if module not in sources_by_module:
+                        sources_by_module[module] = (
+                            self.import_graph.import_input_sources(
+                                module, self.import_inputs, sources_by_module
+                            )
+                        )
+                    sources.update(sources_by_module[module])
+                for source in sources:
+                    for filename, identity in self.import_inputs[source].items():
+                        record_input(covered, filename, identity)
+        return imports
 
     def module_index(self, nodes_files_lines):
         """The project modules this process imported, for the names the tests of a
@@ -1182,16 +1219,21 @@ class TestmonCollector:
             contexts_by_lineno = cov_data.contexts_by_lineno(file)
 
             for lineno, contexts in contexts_by_lineno.items():
+                files_lines.setdefault(file, set()).add(lineno)
                 for context in contexts:
-                    nodes_files_lines.setdefault(context, {}).setdefault(
-                        relfilename, set()
-                    ).add(lineno)
-                    files_lines.setdefault(file, set()).add(lineno)
+                    if not context.startswith(FIXTURE_CONTEXT_PREFIX):
+                        nodes_files_lines.setdefault(context, {}).setdefault(
+                            relfilename, set()
+                        ).add(lineno)
         nodes_files_lines.pop(dont_include, None)
         self.batched_test_names.discard(dont_include)
         nodes_files_lines.pop("", None)
         for test_name in self.batched_test_names:
-            if self.streaming and test_name not in nodes_files_lines:
+            if (
+                self.streaming
+                and test_name not in nodes_files_lines
+                and test_name not in self.skipped_fixture_setups
+            ):
                 self.file_inputs.setdefault(test_name, {})[OPAQUE] = None
             if home_file(test_name) not in nodes_files_lines.setdefault(test_name, {}):
                 nodes_files_lines[test_name].setdefault(home_file(test_name), {1})

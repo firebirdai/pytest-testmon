@@ -200,24 +200,3 @@ def git_primary_checkout(revision: str | None) -> bool:
         repository.get("default_branch") if isinstance(repository, dict) else None
     )
     return bool(default_branch and event.get("ref") == f"refs/heads/{default_branch}")
-
-
-def git_parent_shas(revision: str | None, path=None) -> list[str]:
-    if revision is None:
-        return []
-    heads = git_heads(path)
-    if heads and heads[0] == revision:
-        return heads[1:]
-    try:
-        result = run(
-            ["git", "cat-file", "commit", revision],
-            cwd=path,
-            stdout=PIPE,
-            stderr=DEVNULL,
-            check=True,
-            timeout=10,
-        )
-    except (OSError, CalledProcessError, TimeoutExpired):
-        return []
-    headers = result.stdout.partition(b"\n\n")[0].splitlines()
-    return [line[7:].decode("ascii") for line in headers if line.startswith(b"parent ")]

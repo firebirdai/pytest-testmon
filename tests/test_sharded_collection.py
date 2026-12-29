@@ -257,6 +257,41 @@ def test_preserves_warm_observations_and_discovers_new_files(pytester, monkeypat
     }
 
 
+def test_sharded_run_keeps_dependencies_of_deselected_tests_in_the_same_file(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    pytester.makepyfile(
+        test_pair="""
+        import lib
+
+        def test_f(): assert lib.f()
+        def test_g(): assert lib.g()
+        """
+    )
+    arguments = [
+        "-p",
+        "testmon.pytest_testmon",
+        "-p",
+        "xdist",
+        "-p",
+        "testmon.sharded_collection",
+        "--testmon",
+        "-n",
+        "2",
+        "--dist",
+        "loadfile",
+    ]
+    lib = pytester.makepyfile(lib="def f(): return 1\ndef g(): return True\n")
+    pytester.runpytest_subprocess(*arguments).assert_outcomes(passed=2)
+    lib.write_text("def f(): return 22\ndef g(): return True\n")
+    pytester.runpytest_subprocess(*arguments).assert_outcomes(passed=1)
+    lib.write_text("def f(): return 22\ndef g(): return False\n")
+    result = pytester.runpytest_subprocess(*arguments)
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*FAILED test_pair.py::test_g*"])
+
+
 def test_failed_collection_does_not_prune_previous_observations(pytester, monkeypatch):
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     database = pytester.path / "observations.sqlite"

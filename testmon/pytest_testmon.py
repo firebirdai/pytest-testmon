@@ -21,6 +21,7 @@ from _pytest.terminal import TerminalReporter
 from testmon.configure import TmConf
 
 from testmon.testmon_core import (
+    FIXTURE_CONTEXT_PREFIX,
     TestmonCollector,
     eval_environment,
     TestmonData,
@@ -37,6 +38,7 @@ from testmon import codec, configure
 from testmon.file_inputs import (
     FILE_INPUT_PREFIX,
     active_files,
+    collect_import_inputs,
     file_identity,
     record_input,
 )
@@ -303,6 +305,11 @@ def get_running_as(config):
 
 def collection_contains_all_file_tests(config: Config) -> bool:
     """Check whether collected files were allowed to report all their tests."""
+    return not any("::" in arg for arg in config.args)
+
+
+def can_prune_observations(config: Config) -> bool:
+    """Only a complete collection can tell us that an absent test was removed."""
     filters = (
         "keyword",
         "markexpr",
@@ -312,15 +319,9 @@ def collection_contains_all_file_tests(config: Config) -> bool:
         "ignore_glob",
         "pyargs",
     )
-    return not (
-        any(config.getoption(option, default=None) for option in filters)
-        or any("::" in arg for arg in config.args)
-    )
-
-
-def can_prune_observations(config: Config) -> bool:
-    """Only a complete collection can tell us that an absent test was removed."""
-    if not collection_contains_all_file_tests(config):
+    if not collection_contains_all_file_tests(config) or any(
+        config.getoption(option, default=None) for option in filters
+    ):
         return False
 
     invocation = config.invocation_params.dir
@@ -360,7 +361,7 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
         and not os.environ.get("TESTMON_V2_PROOF_REPAIR")
     )
     if live_worker:
-        enable_runtime_audit()
+        config.add_cleanup(enable_runtime_audit())
         config.pluginmanager.register(SharedFixtureReports())
     if live_controller:
         selector = config.pluginmanager.get_plugin("TestmonSelect")
@@ -548,6 +549,7 @@ class TestmonCollect:
         self.completed = completed
         self.collection_inputs: dict[object, dict[str, str | None]] = {}
         self.shared_fixture_inputs: dict[object, dict[str, str | None]] = {}
+        self.shared_fixture_coverage: dict[object, dict[str, set[int]]] = {}
 
         self.pending_phases = defaultdict(dict)
         self.raw_test_names = []
@@ -558,9 +560,13 @@ class TestmonCollect:
     def pytest_make_collect_report(self, collector):  # pylint: disable=unused-argument
         observed: dict[str, str | None] = {}
         token = active_files.set((self.testmon.input_root, observed))
+        import_token = collect_import_inputs.set(
+            self.testmon.import_inputs if self.live_worker else None
+        )
         try:
             outcome = yield
         finally:
+            collect_import_inputs.reset(import_token)
             active_files.reset(token)
         if observed:
             self.collection_inputs[collector] = observed
@@ -622,9 +628,10 @@ class TestmonCollect:
             return
         root, enclosing = scope
         observed: dict[str, str | None] = {}
+        covered: dict[str, set[int]] = {}
         token = active_files.set((root, observed))
         coverage = self.testmon.cov if self.live_worker else None
-        fixture_context = f"@testmon-fixture:{id(fixturedef)}"
+        fixture_context = f"{FIXTURE_CONTEXT_PREFIX}{id(fixturedef)}"
         previous_context = self.testmon.current_context
         if coverage:
             self.testmon.current_context = fixture_context
@@ -640,11 +647,11 @@ class TestmonCollect:
                 try:
                     for path in data.measured_files():
                         source_path = Path(path)
-                        if data.lines(path) and source_path.is_relative_to(root):
-                            name = (
-                                FILE_INPUT_PREFIX
-                                + source_path.relative_to(root).as_posix()
-                            )
+                        lines = data.lines(path)
+                        if lines and source_path.is_relative_to(root):
+                            filename = source_path.relative_to(root).as_posix()
+                            covered[filename] = set(lines)
+                            name = FILE_INPUT_PREFIX + filename
                             record_input(observed, name, file_identity(root, name))
                 finally:
                     data.set_query_contexts(None)
@@ -659,10 +666,22 @@ class TestmonCollect:
                 resolved if "request" in fixturedef.argnames else fixturedef.argnames
             )
             for dependency in dependencies:
+                fixture = resolved.get(dependency)
                 for name, identity in self.shared_fixture_inputs.get(
-                    resolved.get(dependency), {}
+                    fixture, {}
                 ).items():
                     record_input(observed, name, identity)
+                for filename, lines in self.shared_fixture_coverage.get(
+                    fixture, {}
+                ).items():
+                    covered.setdefault(filename, set()).update(lines)
+            if covered:
+                self.shared_fixture_coverage[fixturedef] = covered
+                # A fixture that skips before returning may never reach _fixture_defs.
+                if previous_context and not previous_context.startswith(
+                    FIXTURE_CONTEXT_PREFIX
+                ):
+                    self.testmon.add_fixture_coverage(previous_context, covered)
             if observed:
                 self.shared_fixture_inputs[fixturedef] = observed
                 for name, identity in observed.items():
@@ -670,11 +689,14 @@ class TestmonCollect:
 
     def pytest_fixture_post_finalizer(self, fixturedef):
         self.shared_fixture_inputs.pop(fixturedef, None)
+        self.shared_fixture_coverage.pop(fixturedef, None)
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(self, item, call):  # pylint: disable=unused-argument
         result = yield
-        if call.when != "teardown" and self.shared_fixture_inputs:
+        if call.when != "teardown" and (
+            self.shared_fixture_inputs or self.shared_fixture_coverage
+        ):
             request = getattr(item, "_request", None)
             resolved = getattr(request, "_fixture_defs", {})
             observed = self.testmon.file_inputs.setdefault(item.nodeid, {})
@@ -683,6 +705,15 @@ class TestmonCollect:
                     fixturedef, {}
                 ).items():
                     record_input(observed, name, identity)
+                fixture_coverage = self.shared_fixture_coverage.get(fixturedef)
+                if fixture_coverage:
+                    self.testmon.add_fixture_coverage(item.nodeid, fixture_coverage)
+        if (
+            call.when == "setup"
+            and result.get_result().skipped
+            and item.nodeid in self.testmon.fixture_coverage
+        ):
+            self.testmon.skipped_fixture_setups.add(item.nodeid)
         if call.when == "teardown":
             report = result.get_result()
             report.nodes_files_lines = self.testmon.get_batch_coverage_data()

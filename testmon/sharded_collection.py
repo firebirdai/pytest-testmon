@@ -15,7 +15,6 @@ from xdist.scheduler.loadfile import LoadFileScheduling
 from xdist.workermanage import WorkerController, parse_tx_spec_config
 
 from testmon.collection_contract import collect_contract, read_contract, write_contract
-from testmon.pytest_testmon import can_prune_observations
 
 WORKER_PLAN = "testmon_collection_shard"
 SLOTS = pytest.StashKey[dict[int, tuple[object, int]]]()
@@ -305,6 +304,7 @@ class ShardedLoadFile(LoadFileScheduling):
 
     def schedule(self) -> None:
         safety = self.config.pluginmanager.get_plugin("testmon-shard-collection-safety")
+        assert isinstance(safety, CollectionSafety)
         if safety.contract_failed:
             self.collection = []
             for node in self.nodes:
@@ -314,12 +314,12 @@ class ShardedLoadFile(LoadFileScheduling):
             self.collection = [
                 case for items in self.slot_collections.values() for case in items
             ]
-            self._initialize()
+            self._initialize(safety)
         self.config.stash[SESSION].testscollected = len(self.collection)
         for node in self.nodes:
             self._dispatch(node)
 
-    def _initialize(self) -> None:
+    def _initialize(self, safety: CollectionSafety) -> None:
         assert self.collection is not None
         if len(set(self.collection)) != len(self.collection):
             raise pytest.UsageError(
@@ -336,18 +336,13 @@ class ShardedLoadFile(LoadFileScheduling):
                 groups.setdefault(scope, []).append(case)
 
         data = getattr(self.config, "testmon_data", None)
-        collection = self.config.pluginmanager.get_plugin(
-            "testmon-shard-collection-safety"
-        )
         if (
             data is not None
             and self.config.testmon_config.collect
-            and not collection.failed
+            and not safety.failed
         ):
-            data.sync_db_fs_tests(
-                retain=set(self.collection),
-                complete=can_prune_observations(self.config),
-            )
+            # Workers report runnable tests only, after deselection.
+            data.sync_db_fs_tests(retain=set(self.collection), complete=False)
 
         def start_ready(scopes: list[str]) -> None:
             for scope in scopes:

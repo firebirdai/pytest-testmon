@@ -275,14 +275,16 @@ class CompletedObservations:
         self.closers: dict[str, set[str]] = defaultdict(set)
         self.waiters: dict[str, set[str]] = defaultdict(set)
 
-    def record(self, report) -> None:
-        passed = report.passed and not hasattr(report, "wasxfail")
+    def record(self, report: pytest.TestReport) -> None:
+        xfail = hasattr(report, "wasxfail")
+        passed = report.passed and not xfail
         if required := getattr(report, "testmon_required_fixtures", ()):
             self.fixtures.setdefault(report.nodeid, set()).update(required)
         phases = self.safe_phases.setdefault(report.nodeid, {})
         phases[report.when] = phases.get(report.when, True) and passed
         for fixture in getattr(report, "testmon_closed_fixtures", ()):
-            self.closed[fixture] = (report.nodeid, passed)
+            # A skipped setup can still have finalized the previous parameter cleanly.
+            self.closed[fixture] = (report.nodeid, not report.failed and not xfail)
             self.closers[report.nodeid].add(fixture)
 
     def accept(self, fingerprints):
