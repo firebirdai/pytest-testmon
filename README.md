@@ -39,6 +39,22 @@ it start with a different unassigned file. Each file keeps its worker affinity.
 If every file has a peer hint, or the server can't provide one, dispatch
 continues. Skipping a test still requires matching completed evidence.
 
+#### Trace a slow pytest startup
+
+Install `pytest-testmon[telemetry]` on the controller. The plugin uses
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`
+for OTLP over HTTP. The job log prints the trace ID and elapsed time as
+each milestone arrives. Search for that trace ID or the GitHub run ID
+(`cicd.pipeline.run.id`) in your trace viewer.
+
+The `pytest.startup` trace covers initial configuration, dependency discovery,
+Testmon initialization and selection, then worker startup, collection and
+dispatch through the first reported test start. Worker intervals show when
+the controller received each ready and collection message. Compare their
+overlap to find the slowest worker. The `testmon.backend` attribute records
+whether selection used local or remote storage. Spans omit test names,
+source paths, request payloads and credentials.
+
 #### Publish proofs for a declared manifest
 
 On a runner publishing shared proofs, load

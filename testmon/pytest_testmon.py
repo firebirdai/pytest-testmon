@@ -53,6 +53,11 @@ HOSTED_URL = "https://api1.testmon.net/"
 logger = get_logger(__name__)
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(early_config):
+    early_config.testmon_start_ns = time.time_ns()
+
+
 def pytest_addoption(parser):
     group = parser.getgroup(
         "automatically select tests affected by changes (pytest-testmon)"
@@ -194,7 +199,7 @@ def resolve_api_key(ini_key, inipath, environ):
     return env_key or ini_key
 
 
-def init_testmon_data(config: Config):
+def init_testmon_data(config: Config, timing=None):
     if get_running_as(config) == "worker":
         # The controller decides what to run and saves the results (TestmonXdistSync);
         # a worker has no storage, so all workers collect the same tests.
@@ -236,7 +241,7 @@ def init_testmon_data(config: Config):
             if transport == "v2" or (
                 configured_url and configured_url.rstrip("/") != HOSTED_URL.rstrip("/")
             ):
-                rpc_proxy = V2Session(url, tmnet_api_key, REMOTE_TIMEOUT)
+                rpc_proxy = V2Session(url, tmnet_api_key, REMOTE_TIMEOUT, timing=timing)
             else:
                 headers = [("x-api-key", tmnet_api_key.strip())]
                 rpc_proxy = xmlrpc.client.ServerProxy(
@@ -256,6 +261,8 @@ def init_testmon_data(config: Config):
                         ),
                     )
 
+    if timing:
+        timing.phase("testmon.initialize")
     testmon_data: TestmonData = TestmonData.for_local_run(
         rootdir=str(config.rootpath),
         database=rpc_proxy,
@@ -265,7 +272,11 @@ def init_testmon_data(config: Config):
         connect=connect,
         url=url if rpc_proxy else None,
     )
+    if timing:
+        timing.phase("testmon.select")
     testmon_data.determine_stable(explicit_files(config))
+    if timing:
+        timing.selected(testmon_data)
     config.testmon_data = testmon_data
     config.testmon_v2_session = rpc_proxy if isinstance(rpc_proxy, V2Session) else None
 
@@ -420,7 +431,17 @@ def pytest_configure(config):
         ) or config.pluginmanager.has_plugin("TestmonCollect"):
             pytest.exit("You cannot use two instances of testmon plugin.")
         try:
-            init_testmon_data(config)
+            timing = None
+            if get_running_as(config) != "worker" and (
+                os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+                or os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+            ):
+                from testmon.startup import start_tracing
+
+                timing = start_tracing(
+                    config, getattr(config, "testmon_start_ns", None)
+                )
+            init_testmon_data(config, timing)
             register_plugins(config, tm_conf.select, tm_conf.collect, cov_plugin)
         except TestmonException as error:
             pytest.exit(str(error))

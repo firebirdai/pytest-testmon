@@ -3,6 +3,7 @@
 import http.client
 import json
 from collections.abc import Callable
+from contextlib import nullcontext
 from urllib.parse import urlsplit
 
 
@@ -16,8 +17,9 @@ class V2Session:
     def use(self, capabilities):
         """Keep the JSON-RPC transport when a store opens its execution."""
 
-    def __init__(self, url: str, api_key: str, timeout: float):
+    def __init__(self, url: str, api_key: str, timeout: float, *, timing=None):
         self._url = url
+        self._timing = timing
         endpoint = urlsplit(url)
         if (
             endpoint.scheme not in {"http", "https"}
@@ -38,20 +40,28 @@ class V2Session:
         self._sequence = 0
 
     def separate_connection(self, timeout: float) -> "V2Session":
-        return V2Session(self._url, self._headers["x-api-key"], timeout)
+        return V2Session(
+            self._url, self._headers["x-api-key"], timeout, timing=self._timing
+        )
 
     def close(self) -> None:
         self._connection.close()
 
     def _exchange(self, method: str, body: bytes) -> bytes:
-        self._connection.request("POST", self._path, body, self._headers)
-        with self._connection.getresponse() as response:
-            payload = response.read()
-            if response.status != 200:
-                raise SessionError(
-                    f"Testmon v2 {method} returned HTTP {response.status}"
-                )
-            return payload
+        request = (
+            self._timing.rpc(method, self._headers)
+            if self._timing
+            else nullcontext(self._headers)
+        )
+        with request as headers:
+            self._connection.request("POST", self._path, body, headers)
+            with self._connection.getresponse() as response:
+                payload = response.read()
+                if response.status != 200:
+                    raise SessionError(
+                        f"Testmon v2 {method} returned HTTP {response.status}"
+                    )
+                return payload
 
     def __getattr__(self, method: str) -> Callable[..., object]:
         if method.startswith("_"):
