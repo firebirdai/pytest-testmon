@@ -11,6 +11,11 @@ class SessionError(RuntimeError):
 
 
 class V2Session:
+    file_created = False
+
+    def use(self, capabilities):
+        """Keep the JSON-RPC transport when a store opens its execution."""
+
     def __init__(self, url: str, api_key: str, timeout: float):
         self._url = url
         endpoint = urlsplit(url)

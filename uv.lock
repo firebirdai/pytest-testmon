@@ -329,10 +329,14 @@ dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-mock" },
+    { name = "pytest-testmon-stable" },
     { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "tox" },
     { name = "tox-gh-actions" },
+]
+selector = [
+    { name = "pytest-testmon-stable" },
 ]
 
 [package.metadata]
@@ -347,10 +351,30 @@ dev = [
     { name = "pytest", specifier = "==9.0.3" },
     { name = "pytest-cov" },
     { name = "pytest-mock" },
+    { name = "pytest-testmon-stable", url = "https://github.com/tarpas/pytest-testmon/releases/download/v2.4.3b4/pytest_testmon_stable-2.4.3b4%2Bstable-py3-none-any.whl" },
     { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "tox" },
     { name = "tox-gh-actions" },
+]
+selector = [{ name = "pytest-testmon-stable", url = "https://github.com/tarpas/pytest-testmon/releases/download/v2.4.3b4/pytest_testmon_stable-2.4.3b4%2Bstable-py3-none-any.whl" }]
+
+[[package]]
+name = "pytest-testmon-stable"
+version = "2.4.3b4+stable"
+source = { url = "https://github.com/tarpas/pytest-testmon/releases/download/v2.4.3b4/pytest_testmon_stable-2.4.3b4%2Bstable-py3-none-any.whl" }
+dependencies = [
+    { name = "coverage" },
+    { name = "pytest" },
+]
+wheels = [
+    { url = "https://github.com/tarpas/pytest-testmon/releases/download/v2.4.3b4/pytest_testmon_stable-2.4.3b4%2Bstable-py3-none-any.whl", hash = "sha256:56d54d3b6730a1dba60ade1f34450d094b78bd87defea9dce18a79a74801a9e3" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "coverage", specifier = ">=6,<8" },
+    { name = "pytest", specifier = ">=5,<10" },
 ]
 
 [[package]]

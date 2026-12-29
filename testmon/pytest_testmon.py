@@ -4,13 +4,15 @@ Main module of testmon pytest plugin.
 """
 
 import time
+import xmlrpc.client
 import os
+from inspect import getsourcefile
 
 from collections import defaultdict
 from datetime import date, timedelta
 
 from pathlib import Path
-from inspect import getsourcefile
+from typing import NamedTuple
 import pytest
 
 from _pytest.config import ExitCode, Config
@@ -23,13 +25,15 @@ from testmon.testmon_core import (
     eval_environment,
     TestmonData,
     home_file,
+    own_line,
     TestmonException,
     get_test_execution_class_name,
     get_test_execution_module_name,
     cached_relpath,
     REMOTE_TIMEOUT,
+    timeout_transport,
 )
-from testmon import configure
+from testmon import codec, configure
 from testmon.file_inputs import (
     FILE_INPUT_PREFIX,
     active_files,
@@ -37,12 +41,14 @@ from testmon.file_inputs import (
     record_input,
 )
 from testmon.live_results import CompletedObservations, LiveResults
-from testmon.runtime_inputs import OPAQUE, enable_runtime_audit, test_requires_execution
 from testmon.proof_events import SharedFixtureReports
-from testmon.common import get_logger, get_system_packages
+from testmon.runtime_inputs import OPAQUE, enable_runtime_audit, test_requires_execution
+from testmon.stores import with_plain_dependencies
 from testmon.v2_session import V2Session
+from testmon.common import get_logger, get_system_packages
 
 SURVEY_NOTIFICATION_INTERVAL = timedelta(days=28)
+HOSTED_URL = "https://api1.testmon.net/"
 
 logger = get_logger(__name__)
 
@@ -128,13 +134,24 @@ def pytest_addoption(parser):
         action="store_true",
         dest="tmnet",
         help=(
-            "Use the configured Testmon server for storage instead of the local .testmondata file."
+            "Use tmnet cloud for storage instead of .testmondata file used by --testmon (see https://www.testmon.net)."
         ),
     )
+
     group.addoption(
         "--tmnet-transport",
         choices=("v2",),
         help="Explicitly select the v2 session transport used by --tmnet.",
+    )
+
+    group.addoption(
+        "--tmnet-mirror",
+        action="store_true",
+        dest="tmnet_mirror",
+        help=(
+            "With --tmnet, also record every result in the local .testmondata. "
+            "Deprecated, to be removed in pytest-testmon 3.1."
+        ),
     )
 
     parser.addini("environment_expression", "environment expression", default="")
@@ -161,11 +178,28 @@ def testmon_options(config):
     return result
 
 
+def resolve_api_key(ini_key, inipath, environ):
+    """TMNET_API_KEY from the environment wins over tmnet_api_key in the ini file.
+
+    An empty environment variable (e.g. a CI secret unavailable to a fork) counts
+    as unset."""
+    ini_key = (ini_key or "").strip()
+    env_key = environ.get("TMNET_API_KEY", "").strip()
+    if env_key and ini_key and env_key != ini_key:
+        logger.warning(
+            "TMNET_API_KEY is set in the environment and tmnet_api_key in %s. "
+            "Using the one from the environment.",
+            inipath,
+        )
+    return env_key or ini_key
+
+
 def init_testmon_data(config: Config):
     if get_running_as(config) == "worker":
         # The controller decides what to run and saves the results (TestmonXdistSync);
         # a worker has no storage, so all workers collect the same tests.
         config.testmon_data = None
+        config.testmon_v2_session = None
         return
 
     environment = config.getoption("environment_expression") or eval_environment(
@@ -176,45 +210,74 @@ def init_testmon_data(config: Config):
     system_packages = get_system_packages(ignore=ignore_dependencies)
 
     url = config.getini("tmnet_url")
-    rpc_proxy = None
+    configured_url = url
     transport = config.getoption("tmnet_transport")
     if transport == "v2" and not config.testmon_config.tmnet:
         raise pytest.UsageError("--tmnet-transport=v2 requires --tmnet")
+    rpc_proxy = None
+    connect = None
 
     if config.testmon_config.tmnet or getattr(config, "tmnet", None):
         rpc_proxy = getattr(config, "tmnet", None)
 
+        if not url:
+            url = HOSTED_URL
         if not rpc_proxy:
-            if not url:
-                raise pytest.UsageError("tmnet_url is required when using --tmnet")
-            tmnet_api_key = config.getini("tmnet_api_key")
-            if "TMNET_API_KEY" in os.environ:
-                if tmnet_api_key:
-                    logger.warning(
-                        "Duplicate TMNET_API_KEY (environment and ini file). \
-                         Using TMNET_API_KEY from %s",
-                        config.inipath,
-                    )
-                else:
-                    tmnet_api_key = os.getenv("TMNET_API_KEY")
+            tmnet_api_key = resolve_api_key(
+                config.getini("tmnet_api_key"), config.inipath, os.environ
+            )
 
-            if not tmnet_api_key.strip():
+            if not tmnet_api_key:
                 raise ValueError(
                     "TMNET_API_KEY is required when using --tmnet. "
                     "Please set it in pytest.ini, pyproject.toml, or as an environment variable. "
                 )
 
-            rpc_proxy = V2Session(url, tmnet_api_key.strip(), REMOTE_TIMEOUT)
+            if transport == "v2" or (
+                configured_url and configured_url.rstrip("/") != HOSTED_URL.rstrip("/")
+            ):
+                rpc_proxy = V2Session(url, tmnet_api_key, REMOTE_TIMEOUT)
+            else:
+                headers = [("x-api-key", tmnet_api_key.strip())]
+                rpc_proxy = xmlrpc.client.ServerProxy(
+                    url,
+                    allow_none=True,
+                    transport=timeout_transport(url, headers=headers),
+                )
+
+                def connect(path, timeout):
+                    """One more connection to the server, for a path of protocol 2: "q"
+                    answers the question, "w" takes the facts."""
+                    return xmlrpc.client.ServerProxy(
+                        url.rstrip("/") + "/" + path,
+                        allow_none=True,
+                        transport=timeout_transport(
+                            url, headers=headers, timeout=timeout, gzip_requests=True
+                        ),
+                    )
 
     testmon_data: TestmonData = TestmonData.for_local_run(
         rootdir=str(config.rootpath),
         database=rpc_proxy,
         environment=environment,
         system_packages=system_packages,
+        mirror=config.getoption("tmnet_mirror"),
+        connect=connect,
+        url=url if rpc_proxy else None,
     )
-    testmon_data.determine_stable()
+    testmon_data.determine_stable(explicit_files(config))
     config.testmon_data = testmon_data
     config.testmon_v2_session = rpc_proxy if isinstance(rpc_proxy, V2Session) else None
+
+
+def explicit_files(config):
+    """The files pytest was started for, relative to the rootdir."""
+    files = set()
+    for arg in config.args:
+        path = os.path.join(str(config.invocation_params.dir), str(arg).split("::")[0])
+        if os.path.isfile(path):
+            files.add(cached_relpath(path, str(config.rootpath)))
+    return files
 
 
 def get_running_as(config):
@@ -227,8 +290,8 @@ def get_running_as(config):
     return "controller"
 
 
-def can_prune_observations(config: Config) -> bool:
-    """Only a complete collection can tell us that an absent test was removed."""
+def collection_contains_all_file_tests(config: Config) -> bool:
+    """Check whether collected files were allowed to report all their tests."""
     filters = (
         "keyword",
         "markexpr",
@@ -238,9 +301,15 @@ def can_prune_observations(config: Config) -> bool:
         "ignore_glob",
         "pyargs",
     )
-    if any(config.getoption(option, default=None) for option in filters):
-        return False
-    if any("::" in arg for arg in config.args):
+    return not (
+        any(config.getoption(option, default=None) for option in filters)
+        or any("::" in arg for arg in config.args)
+    )
+
+
+def can_prune_observations(config: Config) -> bool:
+    """Only a complete collection can tell us that an absent test was removed."""
+    if not collection_contains_all_file_tests(config):
         return False
 
     invocation = config.invocation_params.dir
@@ -302,6 +371,12 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
                     testmon_labels=testmon_options(config),
                     cov_plugin=cov_plugin,
                     streaming=live_worker,
+                    # A worker doesn't compute fingerprints, so it has no parse to share.
+                    source_tree=(
+                        None
+                        if get_running_as(config) == "worker"
+                        else config.testmon_data.source_tree
+                    ),
                 ),
                 config.testmon_data,
                 running_as=running_as,
@@ -361,7 +436,6 @@ def pytest_report_header(config):
 
     if tm_conf.collect or tm_conf.select:
         unstable_files = getattr(config.testmon_data, "unstable_files", set())
-        stable_files = getattr(config.testmon_data, "stable_files", set())
         environment = config.testmon_data.environment
 
         tm_conf.message += changed_message(
@@ -369,12 +443,12 @@ def pytest_report_header(config):
             environment,
             config.testmon_data.system_packages_change,
             tm_conf.select,
-            stable_files,
+            config.testmon_data.unchanged_files,
             unstable_files,
         )
 
         show_survey_notification = True
-        last_notification_date = config.testmon_data.db.fetch_attribute(
+        last_notification_date = config.testmon_data.setting(
             "last_survey_notification_date"
         )
         if last_notification_date:
@@ -382,11 +456,11 @@ def pytest_report_header(config):
             if date.today() - last_notification_date < SURVEY_NOTIFICATION_INTERVAL:
                 show_survey_notification = False
             else:
-                config.testmon_data.db.write_attribute(
+                config.testmon_data.set_setting(
                     "last_survey_notification_date", date.today().isoformat()
                 )
         else:
-            config.testmon_data.db.write_attribute(
+            config.testmon_data.set_setting(
                 "last_survey_notification_date", date.today().isoformat()
             )
 
@@ -403,7 +477,7 @@ def changed_message(
     environment,
     packages_change,
     should_select,
-    stable_files,
+    unchanged_files,
     unstable_files,
 ):
     message = ""
@@ -419,7 +493,7 @@ def changed_message(
                 "The packages installed in your Python environment have been changed. "
                 "All tests have to be re-executed. "
                 if packages_change
-                else f"changed files: {changed_files_msg}, unchanged files: {len(stable_files)}, "
+                else f"changed files: {changed_files_msg}, unchanged files: {unchanged_files}, "
             )
     if config.testmon_data.environment:
         message += f"environment: {environment}"
@@ -431,6 +505,11 @@ def pytest_unconfigure(config):
         config.testmon_data.close_connection()
 
 
+class PhaseResult(NamedTuple):
+    outcome: str
+    duration: float
+
+
 class TestmonCollect:
     def __init__(
         self,
@@ -438,7 +517,6 @@ class TestmonCollect:
         testmon_data: TestmonData,
         running_as="single",
         cov_plugin=None,
-        *,
         live_worker=False,
         completed=None,
     ):
@@ -447,35 +525,25 @@ class TestmonCollect:
         self._running_as = running_as
         self.live_worker = live_worker
         self.completed = completed
-
-        self.reports = defaultdict(lambda: {})
-        self.raw_test_names = []
-        self.collection_inputs: dict[pytest.Collector, dict[str, str | None]] = {}
+        self.collection_inputs: dict[object, dict[str, str | None]] = {}
         self.shared_fixture_inputs: dict[object, dict[str, str | None]] = {}
+
+        self.pending_phases = defaultdict(dict)
+        self.raw_test_names = []
         self.cov_plugin = cov_plugin
         self._sessionstarttime = time.time()
 
-    @pytest.hookimpl(hookwrapper=True)
-    def pytest_make_collect_report(self, collector):
+    @pytest.hookimpl(trylast=True, hookwrapper=True)
+    def pytest_make_collect_report(self, collector):  # pylint: disable=unused-argument
         observed: dict[str, str | None] = {}
         token = active_files.set((self.testmon.input_root, observed))
         try:
-            yield
+            outcome = yield
         finally:
             active_files.reset(token)
-            if observed:
-                self.collection_inputs[collector] = observed
-
-    @pytest.hookimpl(tryfirst=True, hookwrapper=True)
-    def pytest_pycollect_makeitem(self, collector, name, obj):  # pylint: disable=unused-argument
-        makeitem_result = yield
-        items = makeitem_result.get_result() or []
-        try:
-            self.raw_test_names.extend(
-                [item.nodeid for item in items if isinstance(item, pytest.Item)]
-            )
-        except TypeError:  # 'Class' object is not iterable
-            pass
+        if observed:
+            self.collection_inputs[collector] = observed
+        self.raw_test_names.extend(found_tests(outcome))
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_collection_modifyitems(self, session, config, items):  # pylint: disable=unused-argument
@@ -484,13 +552,21 @@ class TestmonCollect:
             "controller",
         )
         if should_sync:
+            # The names are from before any deselection; only an argument that names a
+            # test or a class keeps pytest from collecting the rest of the file.
             config.testmon_data.sync_db_fs_tests(
-                retain=set(self.raw_test_names), prune=can_prune_observations(config)
+                retain=set(self.raw_test_names),
+                complete=collection_contains_all_file_tests(config),
+                whole_project=can_prune_observations(config),
             )
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_protocol(self, item, nextitem):  # pylint: disable=unused-argument
-        self.testmon.start_testmon(item.nodeid, nextitem.nodeid if nextitem else None)
+        self.testmon.start_testmon(
+            item.nodeid,
+            nextitem.nodeid if nextitem else None,
+            own_line(item, str(item.config.rootpath)),
+        )
         observed = self.testmon.file_inputs.setdefault(item.nodeid, {})
         if self.live_worker:
             root = self.testmon.input_root
@@ -589,44 +665,61 @@ class TestmonCollect:
         if call.when == "teardown":
             report = result.get_result()
             report.nodes_files_lines = self.testmon.get_batch_coverage_data()
+            report.nodes_imports = self.testmon.nodes_imports(report.nodes_files_lines)
+            report.module_index = self.testmon.module_index(report.nodes_files_lines)
             result.force_result(
                 report
             )  # under xdist, report is serialized on the worker and sent to the controller
 
-    @pytest.hookimpl
+    @pytest.hookimpl(trylast=True)
     def pytest_runtest_logreport(self, report):
         if self._running_as == "worker":
             return
 
-        self.reports[report.nodeid][report.when] = report
+        # Workers flush independently and can run the same nodeid (--dist=each).
+        worker = getattr(report, "worker_id", None)
+        phases = self.pending_phases[worker].setdefault(report.nodeid, {})
+        phases[report.when] = PhaseResult(report.outcome, report.duration)
         if self.completed is not None:
             self.completed.record(report)
-        nodes_files_lines = getattr(report, "nodes_files_lines", None)
-        if report.when == "teardown" and nodes_files_lines:
-            self._save_fingerprint_batch(nodes_files_lines)
-            # Other pytest plugins can retain the report after Testmon consumes it.
-            del report.nodes_files_lines
+        if report.when == "teardown" and hasattr(report, "nodes_files_lines"):
+            # Pytest's terminal statistics may retain the report until exit.
+            # These fields belong to testmon and have already crossed the wire.
+            nodes = report.__dict__.pop("nodes_files_lines")
+            imports = report.__dict__.pop("nodes_imports", None)
+            index = report.__dict__.pop("module_index", None)
+            if nodes:
+                self._save_batch(worker, nodes, imports, index)
 
-    def _save_fingerprint_batch(self, nodes_files_lines):
-        fingerprints = self.testmon_data.get_tests_fingerprints(
-            nodes_files_lines, self.reports
+    def _save_batch(self, worker, nodes, imports, index):
+        pending = self.pending_phases[worker]
+        executions, dependency_sets = self.testmon_data.get_tests_fingerprints(
+            nodes, pending, imports, index
         )
         if self.completed is not None:
-            fingerprints = self.completed.accept(fingerprints)
-        if fingerprints:
-            self.testmon_data.save_test_execution_file_fps(fingerprints)
-        for nodeid in nodes_files_lines:
-            del self.reports[nodeid]
+            executions = self.completed.accept(
+                with_plain_dependencies(executions, dependency_sets)
+            )
+            dependency_sets = {}
+        if executions:
+            self.testmon_data.save_test_execution_file_fps(executions, dependency_sets)
+        for node in nodes:
+            pending.pop(node, None)
 
     def pytest_keyboard_interrupt(self, excinfo):  # pylint: disable=unused-argument
         if self._running_as == "single":
-            self._save_fingerprint_batch(self.testmon.get_batch_coverage_data())
+            nodes = self.testmon.get_batch_coverage_data()
+            self._save_batch(
+                None,
+                nodes,
+                self.testmon.nodes_imports(nodes),
+                self.testmon.module_index(nodes),
+            )
             self.testmon.close()
 
     def pytest_sessionfinish(self, session):  # pylint: disable=unused-argument
         if self._running_as in ("single", "controller"):
-            self.testmon_data.db.finish_execution(
-                self.testmon_data.exec_id,
+            self.testmon_data.finish_execution(
                 time.time() - self._sessionstarttime,
                 session.config.testmon_config.select,
             )
@@ -655,19 +748,52 @@ class TestmonXdistSync:
             )
             select.preserve_managed_proof_tests()
             self._selection = {
-                "deselected_files": select.deselected_files,
-                "deselected_tests": select.deselected_tests,
+                "deselected_files": list(select.deselected_files),
+                "unlisted_files": list(select.unlisted_files),
+                "deselected_tests": list(select.deselected_tests),
+                "to_run": list(select.to_run),
+                "checked_files": {
+                    file: digest.hex() for file, digest in select.checked_files.items()
+                },
                 "avg_durations": dict(select.avg_durations),
             }
+            # One worker says in the end what it collected, before anything was
+            # deselected: all workers collect the same.
+            node.workerinput["testmon_report_collected"] = True
         node.workerinput["testmon_exec_id"] = node.config.testmon_data.exec_id
         node.workerinput["testmon_selection"] = self._selection
 
     def pytest_xdist_node_collection_finished(self, node, ids):  # pylint: disable=invalid-name
         self.await_nodes += -1
         if self.await_nodes == 0 and self.sync:
+            # Remember runnable tests even if the worker later crashes. Collection
+            # errors and deselection can both leave names out of this list.
+            node.config.testmon_data.sync_db_fs_tests(retain=set(ids), complete=False)
+
+    def pytest_testnodedown(self, node, error):  # pylint: disable=unused-argument
+        collected = getattr(node, "workeroutput", {}).get("testmon_collected")
+        if collected is not None and self.sync:
             node.config.testmon_data.sync_db_fs_tests(
-                retain=set(ids), prune=can_prune_observations(node.config)
+                retain=collected,
+                complete=collection_contains_all_file_tests(node.config),
+                whole_project=can_prune_observations(node.config),
             )
+
+
+def found_tests(outcome):
+    """The tests in the report of a collector (the outcome of pytest_make_collect_report,
+    seen by a wrapper that is the last one): what it found, before a plugin or pytest
+    takes a part of it (--lf, an argument that names a test). Also the items pytest
+    does not make from a Python name, as the tests of a unittest.TestCase.
+
+    A test that is found and does not run has to be known, or its file is not
+    collected again while the known tests of the file are stable."""
+    report = outcome.excinfo is None and outcome.get_result()
+    return [
+        node.nodeid
+        for node in (report and report.passed and report.result) or ()
+        if isinstance(node, pytest.Item)
+    ]
 
 
 def sort_items_by_duration(items, avg_durations) -> None:
@@ -688,33 +814,49 @@ def format_time_saved(seconds):
     return f"{int(seconds / 60)}m {int((seconds % 60) % 60)}s"
 
 
-class TestmonSelect:
+class TestmonSelect:  # pylint: disable=too-many-instance-attributes
     def __init__(self, config, testmon_data: TestmonData, selection=None):
         """`selection`: on an xdist worker, the controller's decision (no testmon_data)."""
         self.testmon_data: TestmonData = testmon_data
         self.config = config
         self._interrupted = False
         self._avg_durations = None
+        self._deselected = 0
         self._proof_tests_preserved = selection is not None
+        # {test file: node ids} as the collectors find them, before anything is taken away.
+        self.collected = {}
+        self.report_collected = bool(
+            getattr(config, "workerinput", {}).get("testmon_report_collected")
+        )
 
+        # Sets: all are looked up once per collected file or test (issue #292).
         if selection is not None:
-            self.deselected_files = selection["deselected_files"]
-            self.deselected_tests = selection["deselected_tests"]
+            self.deselected_files = set(selection["deselected_files"])
+            self.unlisted_files = set(selection["unlisted_files"])
+            self.deselected_tests = set(selection["deselected_tests"])
+            self.to_run = set(selection["to_run"])
+            self.checked_files = {
+                file: bytes.fromhex(digest)
+                for file, digest in selection["checked_files"].items()
+            }
             self._avg_durations = defaultdict(int, selection["avg_durations"])
             return
 
-        failing_test_names = testmon_data.failed_test_names
-        failing_files = {home_file(test_name) for test_name in failing_test_names}
-
-        self.deselected_files = [
-            file for file in testmon_data.stable_files if file not in failing_files
-        ]
-        self.deselected_tests = [
-            test_name
-            for test_name in testmon_data.stable_test_names
-            if test_name not in failing_test_names
-        ]
-
+        # A file whose tests are all stable is not collected; of a file with tests to
+        # run, the stable ones are deselected. A test that failed runs again.
+        # .testmondata knows the stable tests by name. testmon.net names the tests to
+        # run: in a file to collect the others are deselected, if they are those it
+        # expects there (checked_files); if pytest collects others, the file runs.
+        # Where it does not know the tests of a file, it names the stable ones too.
+        # pytest collects a stable file all the same if it was started for it. Then its
+        # stable tests are deselected by name, or all of them (unlisted_files).
+        self.deselected_files = set(testmon_data.skip_files)
+        self.unlisted_files = set(testmon_data.unlisted_files)
+        self.deselected_tests = (
+            testmon_data.stable_test_names - testmon_data.failed_test_names
+        )
+        self.to_run = set(testmon_data.plan.tests) if testmon_data.plan else set()
+        self.checked_files = dict(testmon_data.checked_files)
         self.original_deselected_files = frozenset(self.deselected_files)
         self.original_deselected_tests = frozenset(self.deselected_tests)
 
@@ -728,12 +870,6 @@ class TestmonSelect:
     def reuse_veto(self, nodeid: str) -> bool:
         return self.restored(nodeid) or nodeid in self.testmon_data.failed_test_names
 
-    @property
-    def avg_durations(self):
-        if self._avg_durations is None:
-            self._avg_durations = self.testmon_data.avg_durations
-        return self._avg_durations
-
     def preserve_managed_proof_tests(self):
         if self._proof_tests_preserved:
             return
@@ -744,17 +880,24 @@ class TestmonSelect:
         managed = proofs.manifests.keys()
         file_recipes = proofs.managed_files
         files = {home_file(name) for name in managed} | file_recipes
-        self.deselected_files = [
-            path for path in self.deselected_files if path not in files
-        ]
-        self.deselected_tests = [
+        self.deselected_files.difference_update(files)
+        self.unlisted_files.difference_update(files)
+        self.deselected_tests = {
             name
             for name in self.deselected_tests
             if name not in managed and home_file(name) not in file_recipes
-        ]
+        }
+        for path in files:
+            self.checked_files.pop(path, None)
 
     def pytest_sessionstart(self):
         self.preserve_managed_proof_tests()
+
+    @property
+    def avg_durations(self):
+        if self._avg_durations is None:
+            self._avg_durations = self.testmon_data.avg_durations
+        return self._avg_durations
 
     def pytest_ignore_collect(self, collection_path: Path, config):
         strpath = cached_relpath(str(collection_path), str(config.rootpath))
@@ -762,16 +905,50 @@ class TestmonSelect:
             return True
         return None
 
+    @pytest.hookimpl(trylast=True, hookwrapper=True)
+    def pytest_make_collect_report(self, collector):  # pylint: disable=unused-argument
+        outcome = yield
+        for name in found_tests(outcome):
+            self.collected.setdefault(home_file(name), []).append(name)
+
+    def expected_files(self):
+        """The files where pytest collected, besides the tests to run, exactly the tests
+        the plan expects: those are stable."""
+        return {
+            file
+            for file, digest in self.checked_files.items()
+            if file in self.collected
+            and digest
+            == codec.names_digest(
+                file, [name for name in self.collected[file] if name not in self.to_run]
+            )
+        }
+
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, session, config, items):  # pylint: disable=unused-argument
-        deselected_names = set(self.deselected_tests)
+        if self.report_collected and not session.testsfailed:
+            # Check at collection, while failures can only be collection errors.
+            session.config.workeroutput["testmon_collected"] = [
+                name for names in self.collected.values() for name in names
+            ]
+        expected = self.expected_files()
+        if self.testmon_data is not None:
+            self.testmon_data.mismatched_files = (
+                set(self.checked_files) & set(self.collected)
+            ) - expected
         selected = []
         deselected = []
         for item in items:
-            if item.nodeid in deselected_names:
+            file = home_file(item.nodeid)
+            if (
+                item.nodeid in self.deselected_tests
+                or file in self.unlisted_files
+                or (file in expected and item.nodeid not in self.to_run)
+            ):
                 deselected.append(item)
             else:
                 selected.append(item)
+        self._deselected = len(deselected)
 
         sort_items_by_duration(selected, self.avg_durations)
 
@@ -786,7 +963,9 @@ class TestmonSelect:
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session, exitstatus):
-        if len(self.deselected_tests) and exitstatus == ExitCode.NO_TESTS_COLLECTED:
+        if (
+            self.deselected_tests or self.deselected_files or self._deselected
+        ) and exitstatus == ExitCode.NO_TESTS_COLLECTED:
             session.exitstatus = ExitCode.OK
 
     @pytest.hookimpl(trylast=True)

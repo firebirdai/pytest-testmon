@@ -345,7 +345,8 @@ class ShardedLoadFile(LoadFileScheduling):
             and not collection.failed
         ):
             data.sync_db_fs_tests(
-                retain=set(self.collection), prune=can_prune_observations(self.config)
+                retain=set(self.collection),
+                complete=can_prune_observations(self.config),
             )
 
         def start_ready(scopes: list[str]) -> None:

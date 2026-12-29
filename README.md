@@ -3,7 +3,7 @@
 This is a pytest plug-in which automatically selects and re-executes
 only tests affected by recent changes. How is this possible in dynamic
 language like Python and how reliable is it? Read here: [Determining
-affected tests](https://testmon.org/blog/determining-affected-tests/)
+affected tests](https://testmon.org/blog/determining-affected-tests/?ref=readme)
 
 ## Quickstart
 
@@ -18,21 +18,19 @@ affected tests](https://testmon.org/blog/determining-affected-tests/)
     pytest --testmon
 
 To learn more about different options you can use with testmon, please
-head to [testmon.org](https://testmon.org)
+head to [testmon.org](https://testmon.org/local/?ref=readme)
 
-## Call for opensource projects: try testmon in CI with no effort or risk.
+## CI
 
-We would like to run testmon within your project, collect data and improve!
-We'll prepare the PR for you and set everything up so that no tests are deselected initially.
-You can start using the full functionality whenever the reliability and time savings seem right!
-Please <a href="https://www.testmon.net/">SIGN UP</a> and we'll contact you shortly.
-
+Millions of CI jobs use testmon to make testing more efficient. To learn how
+to set it up, head to [testmon.org](https://testmon.org/ci/?ref=readme).
 
 ### Firebird v2 sessions and proofs
 
-Remote selection uses the v2 session API. Run pytest with `--tmnet`, set
-`tmnet_url` to the deployed Testmon server's base URL, and provide
-`TMNET_API_KEY`.
+Run pytest with `--tmnet`, set `tmnet_url` to the deployed Firebird Testmon
+server's base URL, and provide `TMNET_API_KEY`. That URL uses the Firebird
+v2 session API. Leave `tmnet_url` unset to use the hosted Testmon service
+with the upstream protocol.
 
 Ordinary xdist runs using `--dist loadfile` automatically check for matching
 observations as they schedule tests. The controller also reports tests already

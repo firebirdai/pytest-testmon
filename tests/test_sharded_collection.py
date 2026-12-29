@@ -246,7 +246,10 @@ def test_preserves_warm_observations_and_discovers_new_files(pytester, monkeypat
     with sqlite3.connect(database) as connection:
         names = {
             name
-            for (name,) in connection.execute("SELECT test_name FROM test_execution")
+            for (name,) in connection.execute(
+                "SELECT f.path || t.name FROM test t JOIN file f ON f.id = t.file_id "
+                "WHERE t.name != '::<collected>'"
+            )
         }
     assert names == {
         "tests/test_stable.py::test_unaffected",
@@ -274,7 +277,8 @@ def test_failed_collection_does_not_prune_previous_observations(pytester, monkey
     result.stdout.fnmatch_lines(["*local collection error*"])
     with sqlite3.connect(database) as connection:
         row = connection.execute(
-            "SELECT test_name FROM test_execution WHERE test_name = ?",
+            "SELECT f.path || t.name FROM test t JOIN file f ON f.id = t.file_id "
+            "WHERE f.path || t.name = ?",
             ["tests/test_broken.py::test_previously_collected"],
         ).fetchone()
     assert row is not None

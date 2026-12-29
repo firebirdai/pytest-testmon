@@ -29,7 +29,10 @@ def test_filtered_collection_keeps_observations_until_full_collection_confirms_r
         with sqlite3.connect(pytester.path / get_data_file_path()) as database:
             return {
                 name
-                for (name,) in database.execute("SELECT test_name FROM test_execution")
+                for (name,) in database.execute(
+                    "SELECT f.path || t.name FROM test t JOIN file f ON f.id = t.file_id "
+                    "WHERE t.name != '::<collected>'"
+                )
             }
 
     expected = {"test/test_journey.py::test_journey", "test/test_pr.py::test_pr"}
@@ -81,7 +84,7 @@ def test_controller_releases_coverage_after_saving_verdicts(pytester, workers):
                     bool(getattr(report, "nodes_files_lines", None))
                     for report in batches
                 ),
-                "pending_reports": len(plugin.reports),
+                "pending_reports": sum(len(phases) for phases in plugin.pending_phases.values()),
             }
             (session.config.rootpath / "controller.json").write_text(json.dumps(receipt))
         """
@@ -91,7 +94,8 @@ def test_controller_releases_coverage_after_saving_verdicts(pytester, workers):
     )
     with sqlite3.connect(pytester.path / get_data_file_path()) as database:
         saved = database.execute(
-            "SELECT test_name, failed FROM test_execution ORDER BY test_name"
+            "SELECT f.path || t.name, t.failed FROM test t JOIN file f ON f.id = t.file_id "
+            "WHERE t.name != '::<collected>' ORDER BY f.path, t.name"
         ).fetchall()
     assert saved == [
         ("test_failure.py::test_failure", 1),
@@ -144,7 +148,9 @@ def test_workers_follow_the_controller_to_local_storage(pytester, monkeypatch):
     with socket.socket() as free:  # a port nobody listens on
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
-    pytester.makeini(f"[pytest]\ntmnet_url = http://127.0.0.1:{port}/\n")
+    from testmon import pytest_testmon
+
+    monkeypatch.setattr(pytest_testmon, "HOSTED_URL", f"http://127.0.0.1:{port}/")
     monkeypatch.setenv("TMNET_API_KEY", "irrelevant")
     pytester.makepyfile(test_a="def test_a():\n    pass\n")
 

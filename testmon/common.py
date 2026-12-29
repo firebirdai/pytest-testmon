@@ -2,7 +2,7 @@ import json
 import logging
 import os
 import re
-import subprocess
+from subprocess import run, CalledProcessError, TimeoutExpired, DEVNULL, PIPE
 
 try:
     # Python >= 3.8
@@ -51,6 +51,7 @@ class DepsNOutcomes(TypedDict):
     failed: Failed
     duration: Duration
     forced: bool = None
+    completed: bool = None
 
 
 TestExecutions = Dict[TestName, DepsNOutcomes]
@@ -97,6 +98,11 @@ def drop_patch_version(system_packages):
     )
 
 
+# Package names and versions cannot contain this delimiter. Both storage
+# protocols carry the package string and use it to identify compatible results.
+FINGERPRINT_POLICY_SEPARATOR = ";fingerprint="
+
+
 #
 # .git utilities
 #
@@ -126,31 +132,57 @@ def git_current_branch(path=None):
     return None
 
 
-def git_current_head(path=None):
-    try:
-        return subprocess.check_output(
-            ["git", "rev-parse", "--verify", "HEAD^{commit}"],
-            cwd=path,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-    except (OSError, subprocess.CalledProcessError):
-        return None
+def git_heads(path=None):
+    """The commit that is checked out and its parents, as `git` reports them; [] without it.
 
+    A merge commit has two parents: on a pull request built as a merge, they are the tips of the
+    base branch and of the pull request. testmon.net gets them all, to find the results of runs
+    on those commits.
 
-def git_parent_shas(revision: str | None, path=None) -> list[str]:
-    if revision is None:
-        return []
+    Unlike git_current_head, this works on a detached HEAD, with packed refs, in a linked
+    worktree and for a branch with a slash in its name. The parents are read from the commit
+    itself (raw format): CI usually checks out a shallow clone, where `git log` and
+    `git rev-parse` show a commit without its parents.
+    """
     try:
-        commit = subprocess.check_output(
-            ["git", "cat-file", "commit", revision],
-            cwd=path,
-            stderr=subprocess.DEVNULL,
+        result = run(
+            ["git", "rev-list", "-n", "1", "--format=raw", "HEAD"],
+            cwd=path or None,
+            stdout=PIPE,
+            stderr=DEVNULL,
+            check=True,
+            timeout=10,
         )
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, CalledProcessError, TimeoutExpired):
         return []
-    headers = commit.partition(b"\n\n")[0].splitlines()
-    return [line[7:].decode("ascii") for line in headers if line.startswith(b"parent ")]
+    heads = []
+    for line in result.stdout.split(b"\n"):
+        if not line:  # the commit's headers end here; its message follows
+            break
+        key, _, value = line.partition(b" ")
+        if key in (b"commit", b"parent"):
+            heads.append(value.decode("ascii"))
+    return heads
+
+
+def git_current_head(path=None):
+    if path is not None:
+        heads = git_heads(path)
+        return heads[0] if heads else None
+    path = git_path(path)
+    if not path:
+        return None
+    current_branch = git_current_branch(path)
+    if not current_branch:
+        return None
+    git_branch_file = os.path.join(path, "refs", "heads", current_branch)
+    try:
+        with open(git_branch_file, "r", encoding="utf8") as branch_file:
+            head_sha = branch_file.read().strip()
+        return head_sha
+    except FileNotFoundError:
+        pass
+    return None
 
 
 def git_primary_checkout(revision: str | None) -> bool:
@@ -168,3 +200,24 @@ def git_primary_checkout(revision: str | None) -> bool:
         repository.get("default_branch") if isinstance(repository, dict) else None
     )
     return bool(default_branch and event.get("ref") == f"refs/heads/{default_branch}")
+
+
+def git_parent_shas(revision: str | None, path=None) -> list[str]:
+    if revision is None:
+        return []
+    heads = git_heads(path)
+    if heads and heads[0] == revision:
+        return heads[1:]
+    try:
+        result = run(
+            ["git", "cat-file", "commit", revision],
+            cwd=path,
+            stdout=PIPE,
+            stderr=DEVNULL,
+            check=True,
+            timeout=10,
+        )
+    except (OSError, CalledProcessError, TimeoutExpired):
+        return []
+    headers = result.stdout.partition(b"\n\n")[0].splitlines()
+    return [line[7:].decode("ascii") for line in headers if line.startswith(b"parent ")]

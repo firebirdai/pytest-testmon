@@ -1,11 +1,10 @@
 import os
 import sqlite3
-import copy
 import pytest
+from coverage import Coverage
 import textwrap
 
 from array import array
-from collections import defaultdict
 from inspect import getframeinfo, currentframe
 
 from testmon.common import git_path, git_current_branch, git_current_head
@@ -21,23 +20,20 @@ from testmon.testmon_core import (
     SourceTree,
     CHECKUMS_ARRAY_TYPE,
     is_python_file,
-    check_mtime,
-    check_fingerprint,
-    check_fsha,
-    get_new_mtimes,
     TestmonCollector as CoreTestmon,
     collect_mhashes,
-    split_filter,
 )
+from testmon import stores, testmon_core
+from testmon.process_code import blob_to_checksums
 
 pytest_plugins = ("pytester",)
 
 FINGERPRINT0 = create_fingerprint_source("", {1})
 FINGERPRINT1 = create_fingerprint_source("FINGERPRINT1", {1})
 
-FPF1 = create_fingerprint_source("F1", {1})
-FPFA = create_fingerprint_source("FA", {1})
-FPFA2 = create_fingerprint_source("FA2", {2})
+FPF1 = sorted(create_fingerprint_source("F1", {1}))  # sorted, as they are stored
+FPFA = sorted(create_fingerprint_source("FA", {1}))
+FPFA2 = sorted(create_fingerprint_source("FA2", {2}))
 
 
 class CoreTestmonDataForTest(CoreTestmonData):
@@ -86,6 +82,28 @@ class CoreTestmonDataForTest(CoreTestmonData):
         self.all_files = self.db.filenames(self.exec_id)
 
 
+def stored_fingerprints(db, exec_id):
+    """{test name: {filename: checksums}} as stored for the environment."""
+    fps = {
+        fp_id: (filename, blob_to_checksums(checksums))
+        for fp_id, filename, checksums in db.con.execute(
+            "SELECT fp.id, f.path, fp.checksums FROM fp JOIN file f ON f.id = fp.file_id"
+        )
+    }
+    result = {}
+    for test_name, deps in db.con.execute(
+        """
+        SELECT f.path || t.name, t.deps FROM test t JOIN file f ON f.id = t.file_id
+        WHERE t.environment_id = ?
+        """,
+        [exec_id],
+    ):
+        fp_ids = array("I")
+        fp_ids.frombytes(deps or b"")
+        result[test_name] = dict(fps[fp_id] for fp_id in fp_ids)
+    return result
+
+
 @pytest.fixture
 def tmdata(testdir):
     with CoreTestmonDataForTest(system_packages="default") as tmdata:
@@ -128,60 +146,31 @@ class TestMisc(object):
         con.close()
 
     def test_sqlite_assumption_foreign_key(self, tmdata):
-        def test_execution_count(test_execution_id):
-            return tmdata.db.con.execute(
-                "SELECT count(*) FROM test_execution where id = ?",
-                (test_execution_id,),
-            ).fetchone()[0]
+        def test_count():
+            return tmdata.db.con.execute("SELECT count(*) FROM test").fetchone()[0]
 
-        record1 = {
-            "filename": "test_a.py",
-            "method_checksums": FINGERPRINT0,
-            "mtime": None,
-            "fsha": bytes_to_string_and_fsha(b"FINGERPRINT0")[1],
-        }
+        def record(source):
+            return {
+                "filename": "test_a.py",
+                "method_checksums": create_fingerprint_source(source, {1}),
+                "mtime": None,
+                "fsha": bytes_to_string_and_fsha(source.encode())[1],
+            }
 
-        record2 = {
-            "filename": "test_a.py",
-            "method_checksums": FINGERPRINT1,
-            "mtime": None,
-            "fsha": bytes_to_string_and_fsha(b"FINGERPRINT1")[1],
-        }
-        tmdata.db.insert_test_file_fps(
-            {"test_a.py::n1": {"deps": [record1], "failed": False, "duration": 0}},
-            exec_id=tmdata.exec_id,
-        )
-        con = tmdata.db.con
-        first_test_execution_id = con.execute(
-            "SELECT id FROM test_execution"
-        ).fetchone()[0]
-        assert first_test_execution_id == 1
+        for test_name, source in [
+            ("test_a.py::n1", ""),
+            ("test_a.py::n2", "FINGERPRINT1"),
+            ("test_a.py::n1", ""),  # recorded again: replaces its row
+        ]:
+            tmdata.db.insert_test_file_fps(
+                {test_name: {"deps": [record(source)], "failed": False, "duration": 0}},
+                exec_id=tmdata.exec_id,
+            )
+        assert test_count() == 2
 
-        tmdata.db.insert_test_file_fps(
-            {"test_a.py::n2": {"deps": [record2], "failed": False, "duration": 0}},
-            exec_id=tmdata.exec_id,
-        )
-        second_test_execution_id = con.execute(
-            "SELECT max(id) FROM test_execution"
-        ).fetchone()[0]
-        assert second_test_execution_id == 2
-
-        tmdata.db.insert_test_file_fps(
-            {"test_a.py::n1": {"deps": [record1], "failed": False, "duration": 0}},
-            exec_id=tmdata.exec_id,
-        )
-        third_test_execution_id = con.execute(
-            "SELECT max(id) FROM test_execution"
-        ).fetchone()[0]
-        assert third_test_execution_id == 3
-
-        assert first_test_execution_id != second_test_execution_id
-        assert test_execution_count(first_test_execution_id) == 0
-        assert test_execution_count(second_test_execution_id) == 1
-        assert test_execution_count(third_test_execution_id) == 1
-        tmdata.db.con.execute("DELETE FROM test_execution_file_fp")
-        tmdata.db.con.execute("DELETE FROM test_execution")
-        assert test_execution_count(second_test_execution_id) == 0
+        with tmdata.db.con as con:
+            con.execute("DELETE FROM environment")
+        assert test_count() == 0
 
     def test_git_utilities(self, testdir, git_repo):
         assert git_path()
@@ -242,7 +231,76 @@ class TestTestmonRecursive:
         testmon.close()
 
         parent_testmon.discard_current()
-        assert not parent_testmon.cov.get_data().measured_files()
+        # Under testmon's own tracking the parent also holds the lines of the outer run.
+        assert not [
+            file
+            for file in parent_testmon.cov.get_data().measured_files()
+            if "child_rootdir" in file
+        ]
+
+    def test_child_measures_for_the_parent(self, testdir):
+        # testmon's own suite: a session started by a test takes over the measuring. What it
+        # sees of the parent's files belongs to the parent's test, and to none of its own.
+        parent_dir = testdir.mkdir("parent_rootdir")
+        parent_dir.join("selftrack_parent_dep.py").write(
+            "def f(x):\n    return x + 1\ndef h(x):\n    return x + 2\n"
+        )
+        child_dir = testdir.mkdir("child_rootdir")
+        child_dir.join("selftrack_child_dep.py").write("def g(x):\n    return x + 1\n")
+        testdir.syspathinsert(parent_dir)
+        testdir.syspathinsert(child_dir)
+        import selftrack_child_dep  # pylint: disable=import-error,import-outside-toplevel
+        import selftrack_parent_dep  # pylint: disable=import-error,import-outside-toplevel
+
+        parent = CoreTestmon(rootdir=str(parent_dir))
+        parent.start_testmon("outer")
+        child = CoreTestmon(rootdir=str(child_dir))
+        child.start_testmon("inner")
+        selftrack_parent_dep.f(1)
+        selftrack_child_dep.g(1)
+        inner = child.get_batch_coverage_data()
+        selftrack_parent_dep.h(1)  # after the child's last batch
+        child.close()
+        outer = parent.get_batch_coverage_data()
+        parent.close()
+
+        # Besides the dependency, each test has an entry for its "home file", its own name here.
+        assert inner == {"inner": {"inner": {1}, "selftrack_child_dep.py": {2}}}
+        assert outer == {"outer": {"outer": {1}, "selftrack_parent_dep.py": {2, 4}}}
+
+    def test_child_measures_for_a_coverage_of_another_package(self, testdir):
+        # The selector of testmon's own suite is a testmon installed under another name: its
+        # coverage is not on this package's stack, only on coverage.py's.
+        parent_dir = testdir.mkdir("parent_rootdir")
+        parent_dir.join("selftrack_foreign_dep.py").write(
+            "def f(x):\n    return x + 1\ndef h(x):\n    return x + 2\n"
+        )
+        child_dir = testdir.mkdir("child_rootdir")
+        testdir.syspathinsert(parent_dir)
+        import selftrack_foreign_dep  # pylint: disable=import-error,import-outside-toplevel
+
+        foreign = Coverage(
+            data_file=None, config_file=False, include=[str(parent_dir.join("*"))]
+        )
+        foreign.set_option("run:core", "ctrace")
+        foreign._warn_no_data = False  # its lines come from the child
+        foreign.start()
+        try:
+            child = CoreTestmon(rootdir=str(child_dir))
+            child.start_testmon("inner")
+            selftrack_foreign_dep.f(1)
+            inner = child.get_batch_coverage_data()
+            selftrack_foreign_dep.h(1)  # after the child's last batch
+            child.close()
+        finally:
+            foreign.stop()
+
+        assert inner == {"inner": {"inner": {1}}}
+        measured = foreign.get_data()
+        assert measured.lines(str(parent_dir.join("selftrack_foreign_dep.py"))) == [
+            2,
+            4,
+        ]
 
     def test_shared_line_recorded_for_every_test_in_batch(self, testdir):
         # coverage's sys.monitoring core (its default on CPython 3.14+) records a
@@ -314,9 +372,6 @@ class TestTestmonRecursive:
         result.assert_outcomes(passed=1)
 
 
-DEFAULT_DURATION = 0.1
-
-
 class TestData:
     def test_read_nonexistent(self, testdir):
         with CoreTestmonData.for_local_run("", environment="V2") as td:
@@ -342,119 +397,6 @@ class TestData:
             tmdata2.sync_db_fs_tests(retain=set())
             tmdata2.db.finish_execution(tmdata.exec_id)
             tmdata.write_fixture("test_a.py::n2", {"test_a.py": FINGERPRINT1})
-
-    def test_filenames_fingerprints(self, tmdata):
-        tmdata.write_fixture("test_1.py::test_1", {"test_1.py": FINGERPRINT1}, failed=1)
-
-        fps = tuple(tmdata.db.filenames_fingerprints(tmdata.exec_id)[0].values())
-        assert fps == (
-            "test_1.py",
-            None,
-            "100",
-            1,
-            1,
-        )
-
-    def test_write_get_changed_file_data(self, tmdata):
-        tmdata.write_fixture("test_1.py::test_1", {"test_1.py": FINGERPRINT1}, failed=1)
-
-        node_data = tmdata.db.fetch_changed_file_data([1], tmdata.exec_id)
-
-        assert node_data == [
-            ["test_1.py", "test_1.py::test_1", FINGERPRINT1, 1, 1, DEFAULT_DURATION]
-        ]
-
-    def test_determine_stable_flow(self, tmdata):
-        tmdata.write_fixture("test_1.py::test_1", {"test_1.py": FINGERPRINT1})
-
-        tmdata.source_tree.cache["test_1.py"].mtime = 1100.0
-        tmdata.source_tree.cache["test_1.py"].fsha = "100" + "missing"
-        del tmdata.source_tree.cache["test_1.py"]
-
-        filenames_fingerprints = tmdata.db.filenames_fingerprints(tmdata.exec_id)
-
-        assert tuple(filenames_fingerprints[0].values()) == (
-            "test_1.py",
-            None,
-            "100",
-            1,
-            0,
-        )
-
-        _, mtime_misses = split_filter(
-            tmdata.source_tree, check_mtime, filenames_fingerprints
-        )
-
-        fsha_hits, fsha_misses = split_filter(
-            tmdata.source_tree, check_fsha, mtime_misses
-        )
-
-        changed_files = [fsha_miss["fingerprint_id"] for fsha_miss in fsha_misses]
-
-        assert changed_files == [1]
-
-        changed_file_data = tmdata.db.fetch_changed_file_data(
-            changed_files, tmdata.exec_id
-        )
-
-        assert changed_file_data == [
-            ["test_1.py", "test_1.py::test_1", FINGERPRINT1, 1, 0, DEFAULT_DURATION]
-        ]
-
-        hits, misses = split_filter(
-            tmdata.source_tree, check_fingerprint, changed_file_data
-        )
-        assert misses == changed_file_data
-
-    def test_new_determine_stable_flow(self, tmdata):
-        tmdata.write_fixture("test_1.py::test_1", {"test_1.py": FINGERPRINT1})
-        del tmdata.source_tree.cache["test_1.py"]
-
-        filenames = tmdata.db.filenames(tmdata.exec_id)
-
-        assert filenames == ["test_1.py"]
-
-        assert (
-            len(
-                tmdata.db.fetch_unknown_files(
-                    files_fshas={"test_1.py": "100"},
-                    exec_id=tmdata.exec_id,
-                )
-            )
-            == 0
-        )
-        changed_file_data = tmdata.db.fetch_unknown_files(
-            files_fshas={"test_1.py": "101"}, exec_id=tmdata.exec_id
-        )
-
-        assert changed_file_data == ["test_1.py"]
-
-        misses = tmdata.db.determine_tests(
-            tmdata.exec_id, collect_mhashes(tmdata.source_tree, changed_file_data)
-        )["affected"]
-
-        assert misses == ["test_1.py::test_1"]
-
-    def test_new_determine_stable_flow_missing_file(self, tmdata):
-        tmdata.write_fixture("test_1.py::test_1a", {"test_1.py": FINGERPRINT1})
-        tmdata.write_fixture("test_2.py::test_2a", {"test_2.py": FINGERPRINT1})
-
-        filenames = tmdata.db.filenames(tmdata.exec_id)
-
-        assert filenames == ["test_1.py", "test_2.py"]
-
-        del tmdata.source_tree.cache["test_2.py"]
-
-        changed_file_data = tmdata.db.fetch_unknown_files(
-            {"test_1.py": "100"}, tmdata.exec_id
-        )
-
-        assert changed_file_data == ["test_2.py"]
-
-        assert tmdata.db.determine_tests(
-            tmdata.exec_id,
-            {"test_1.py": FINGERPRINT1, "test_2.py": None},
-        )["affected"] == ["test_2.py::test_2a"]
 
     def test_garbage_retain_stable(self, tmdata):
         tmdata.write_fixture("test_1.py::test_1", {"test_1.py": FINGERPRINT1})
@@ -482,20 +424,7 @@ class TestData:
         for node, files in node_data.items():
             tmdata.write_fixture(node, files)
 
-        result = defaultdict(dict)
-
-        compare_to = copy.deepcopy(node_data)
-        for (
-            filename,
-            node_name,
-            fingerprint,
-            _,
-            _,
-            _,
-        ) in tmdata.db.fetch_changed_file_data(list(range(10)), tmdata.exec_id):
-            result[node_name][filename] = fingerprint if fingerprint != [""] else []
-
-        assert result == node_data
+        assert stored_fingerprints(tmdata.db, tmdata.exec_id) == node_data
 
         change = {
             "test_1.py::test_1": {
@@ -513,17 +442,7 @@ class TestData:
             },
         )
 
-        for (
-            filename,
-            node_name,
-            fingerprint,
-            _,
-            _,
-            _,
-        ) in tmdata.db.fetch_changed_file_data(list(range(10)), tmdata.exec_id):
-            result[node_name][filename] = fingerprint if fingerprint != [""] else []
-
-        assert result == node_data
+        assert stored_fingerprints(tmdata.db, tmdata.exec_id) == node_data
 
     def test_collect_garbage(self, tmdata):
         tmdata = tmdata
@@ -553,17 +472,8 @@ class TestData:
         tmdata.db.finish_execution(tmdata.exec_id)
 
         c = tmdata.db.con
-        assert c.execute("SELECT * FROM file_fp").fetchall() == []
-
-    def test_one_failed_in_fingerprints(self, tmdata):
-        tmdata.write_fixture(
-            "test_1.py::test_1", {"test_1.py": FINGERPRINT1}, failed=True
-        )
-
-        tmdata.write_fixture(
-            "test_1.py::test_2", {"test_1.py": FINGERPRINT1}, failed=False
-        )
-        assert tmdata.db.filenames_fingerprints(tmdata.exec_id)[0]["sum(failed)"] == 1
+        assert c.execute("SELECT * FROM fp").fetchall() == []
+        assert c.execute("SELECT * FROM file").fetchall() == []
 
     def test_nodes_classes_modules_durations(self, tmdata: CoreTestmonDataForTest):
         tmdata.create_report(2, 3, "test_a1", "tests.py", "TestA")
@@ -617,6 +527,19 @@ class TestData:
                 python_version=python_version,
             ) as td2:
                 assert td.exec_id != td2.exec_id
+
+    def test_fingerprint_versions_can_write_concurrently(self, testdir, monkeypatch):
+        with CoreTestmonData.for_local_run("") as first:
+            monkeypatch.setattr(
+                testmon_core,
+                "FINGERPRINT_VERSION",
+                testmon_core.FINGERPRINT_VERSION + 1,
+            )
+            with CoreTestmonData.for_local_run("") as second:
+                assert first.exec_id != second.exec_id
+                first.sync_db_fs_tests({"test_a.py::test_first"})
+                second.sync_db_fs_tests({"test_b.py::test_second"})
+            assert set(first.all_tests) == {"test_a.py::test_first"}
 
     def test_environment_same_packages(self, testdir):
         # environment differs in system_packages -> different execution id
@@ -680,44 +603,6 @@ class TestData:
                 assert td.exec_id != td2.exec_id
 
 
-class TestCoreTestmon:
-    def test_check_mtime(self):
-        fs = SourceTree("")
-        fs.cache["test_a.py"] = Module("", mtime=1)
-
-        assert check_mtime(fs, {"filename": "test_a.py", "mtime": 1})
-        assert not check_mtime(fs, {"filename": "test_a.py", "mtime": 2})
-        pytest.raises(Exception, check_mtime, fs, ("test_a.py",))
-
-    def test_mtime_filter(self):
-        fs = SourceTree("")
-        fs.cache["test_a.py"] = Module("", mtime=1)
-
-        record = {"filename": "test_a.py", "mtime": 1}
-        assert split_filter(fs, check_mtime, (record,)) == ([record], [])
-
-        record2 = {"filename": "test_a.py", "mtime": 2}
-        assert split_filter(fs, check_mtime, (record2,)) == ([], [record2])
-
-    def test_split_filter(self):
-        assert split_filter(None, lambda disk, x: x == 1, (1, 2)) == ([1], [2])
-
-    def test_get_new_mtimes(self, testdir):
-        a_py = testdir.makepyfile(
-            a="""\
-                def test_a():
-                    return 0
-                """
-        )
-        fs = SourceTree(testdir.tmpdir.strpath)
-
-        assert next(get_new_mtimes(fs, (("a.py", None, None, 2),))) == (
-            a_py.mtime(),
-            "fa6a227f99876e05a03e5b9a522777f053d76b94",
-            2,
-        )
-
-
 def one():
     return getframeinfo(currentframe()).lineno
 
@@ -747,3 +632,54 @@ class TestSourceTree:
         testdir.makepyfile(__init__="")
         module = file_system.get_file("__init__.py")
         assert module._source_code == ""
+
+    def test_fsha_is_of_the_content_read(self, testdir, git_repo):
+        module = SourceTree(rootdir=testdir.tmpdir.strpath).get_file("testfile.py")
+        from_git = module.fs_fsha
+        assert module._source_code is None  # git has its fsha: no need to read it yet
+
+        changed = testdir.makepyfile(testfile="CHANGED = 'since git was asked'")
+        source, fsha = bytes_to_string_and_fsha(changed.read_binary())
+
+        assert module.method_checksums == Module(source_code=source).method_checksums
+        assert module.fs_fsha == fsha != from_git
+
+    def test_fsha_from_git_is_kept_for_the_same_content(self, testdir, git_repo):
+        # git has the hash of the bytes as they are: with \r\n, which testmon's own hash
+        # of a file leaves out.
+        testdir.tmpdir.join("crlf.py").write_binary(b"a = 1\r\n")
+        testdir.run("git", "-c", "core.autocrlf=false", "add", "crlf.py")
+        module = SourceTree(rootdir=testdir.tmpdir.strpath).get_file("crlf.py")
+        from_git = module.fs_fsha
+
+        assert module.source_code == "a = 1\n"
+        assert module.fs_fsha == from_git
+
+    def test_file_edited_while_the_run_starts(self, testdir, git_repo, monkeypatch):
+        passing, failing = "def f():\n    return 1\n", "def f():\n    return 22\n"
+        testdir.makepyfile(a=passing)
+        testdir.makepyfile(
+            test_a="import a\n\n\ndef test_a():\n    assert a.f() == 1\n"
+        )
+        testdir.run("git", "add", ".")
+        testdir.runpytest_subprocess("--testmon").assert_outcomes(passed=1)
+
+        testdir.makepyfile(a=failing)
+        testdir.run("git", "add", ".")  # git has the fsha of the failing a.py
+
+        def edited_after_git_was_asked(source_tree, filenames):
+            testdir.makepyfile(a=passing)
+            return collect_mhashes(source_tree, filenames)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(stores, "collect_mhashes", edited_after_git_was_asked)
+            with CoreTestmonData.for_local_run(testdir.tmpdir.strpath) as td:
+                td.determine_stable()
+                # Judged with what was read. That must not be kept as the verdict on
+                # the a.py that git has.
+                assert td.unstable_test_names == set()
+
+        testdir.makepyfile(a=failing)
+        with CoreTestmonData.for_local_run(testdir.tmpdir.strpath) as td:
+            td.determine_stable()
+            assert td.unstable_test_names == {"test_a.py::test_a"}
