@@ -1,8 +1,9 @@
 from types import SimpleNamespace
 
-from testmon.file_inputs import FILE_INPUT_PREFIX, file_identity
+from testmon.file_inputs import FILE_INPUT_PREFIX, active_files, file_identity
 from testmon.live_results import CompletedObservations, matching_results
 from testmon.process_code import read_source_sha
+from testmon.runtime_inputs import OPAQUE, audit
 
 
 def row(case, fingerprint, verdict, path, contents):
@@ -80,10 +81,32 @@ def test_failed_fixture_or_skipped_phase_cannot_complete_a_pass():
     closure = "test_a.py::test_b"
     for when in ("setup", "call", "teardown"):
         observations.record(phase(case, when, required=("fixture",)))
-    assert not observations.accept({case: dict(deps=[])})
+    known = {"filename": "test_a.py", "fsha": "a", "method_checksums": [1]}
+    assert not observations.accept({case: dict(deps=[known])})
     observations.record(phase(closure, "teardown", passed=False, closed=("fixture",)))
     assert observations.accept({closure: dict(deps=[])})[case]["failed"]
 
     observations.record(phase(case, "setup", passed=False))
     observations.record(phase(case, "teardown"))
     assert "completed" not in observations.accept({case: dict(deps=[])})[case]
+
+
+def test_runtime_read_tracks_the_file_and_a_subprocess_is_incomplete(tmp_path):
+    source = tmp_path / "settings.json"
+    source.write_text("{}")
+    name = FILE_INPUT_PREFIX + source.name
+    observed = {}
+    token = active_files.set((tmp_path.resolve(), observed))
+    try:
+        audit("open", (str(source), "r", 0))
+        assert observed == {name: file_identity(tmp_path, name)}
+        audit("subprocess.Popen", ("/usr/bin/true", ["true"], None, None))
+        assert observed[OPAQUE] is None
+    finally:
+        active_files.reset(token)
+    observations = CompletedObservations()
+    case = "test_runtime.py::test_runtime"
+    for when in ("setup", "call", "teardown"):
+        observations.record(phase(case, when))
+    record = dict(deps=[dict(filename=OPAQUE, fsha=None, method_checksums=[-1])])
+    assert observations.accept({case: record}) == {case: record}

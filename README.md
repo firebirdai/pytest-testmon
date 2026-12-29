@@ -131,7 +131,12 @@ When remote Testmon selection is active and pytest uses xdist's
 from other live sessions. It matches observed inputs, keeps each file on one
 worker, and runs ready work without waiting for another session. Reuse does
 not require a runner profile or a second collection. An explicit full run
-continues to execute all selected pytest items.
+continues to execute all selected pytest items. Tests restored by collection
+hooks and tests carrying `# testmon: always-run` execute even when a result
+matches. Observed checkout file reads and directory listings enter the graph. The
+session identifies Python and its installed dependencies. An observed
+subprocess, connection, or other external read leaves the result incomplete
+for reuse.
 
 The controller confirms results skipped through the live lookup before
 reporting success. Testmon records passes for reuse once pytest has reported

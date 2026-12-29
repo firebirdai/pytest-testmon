@@ -37,6 +37,7 @@ from testmon.file_inputs import (
     record_input,
 )
 from testmon.live_results import CompletedObservations, LiveResults
+from testmon.runtime_inputs import OPAQUE, enable_runtime_audit, test_requires_execution
 from testmon.proof_events import SharedFixtureReports
 from testmon.common import get_logger, get_system_packages
 from testmon.v2_session import V2Session
@@ -279,11 +280,16 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
         and not os.environ.get("TESTMON_V2_PROOF_REPAIR")
     )
     if live_worker:
+        enable_runtime_audit()
         config.pluginmanager.register(SharedFixtureReports())
     if live_controller:
+        selector = config.pluginmanager.get_plugin("TestmonSelect")
         config.pluginmanager.register(
             LiveResults(
-                config.testmon_v2_session, config.testmon_data.exec_id, config.rootpath
+                config.testmon_v2_session,
+                config.testmon_data.exec_id,
+                config.rootpath,
+                selector.reuse_veto,
             ),
             "testmon-v2-live-results",
         )
@@ -300,7 +306,9 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
                 config.testmon_data,
                 running_as=running_as,
                 live_worker=live_worker,
-                completed=CompletedObservations() if live_controller else None,
+                completed=CompletedObservations(selector.restored)
+                if live_controller
+                else None,
             ),
             "TestmonCollect",
         )
@@ -486,6 +494,8 @@ class TestmonCollect:
         observed = self.testmon.file_inputs.setdefault(item.nodeid, {})
         if self.live_worker:
             root = self.testmon.input_root
+            if test_requires_execution(root, home_file(item.nodeid)):
+                record_input(observed, OPAQUE, None)
             paths = [item.config.inipath] if item.config.inipath else []
             for directory in item.path.parents:
                 if not directory.is_relative_to(root):
@@ -704,6 +714,19 @@ class TestmonSelect:
             for test_name in testmon_data.stable_test_names
             if test_name not in failing_test_names
         ]
+
+        self.original_deselected_files = frozenset(self.deselected_files)
+        self.original_deselected_tests = frozenset(self.deselected_tests)
+
+    def restored(self, nodeid: str) -> bool:
+        """A scheduled case restored after our original selection must execute."""
+        return (
+            nodeid in self.original_deselected_tests
+            or home_file(nodeid) in self.original_deselected_files
+        )
+
+    def reuse_veto(self, nodeid: str) -> bool:
+        return self.restored(nodeid) or nodeid in self.testmon_data.failed_test_names
 
     @property
     def avg_durations(self):

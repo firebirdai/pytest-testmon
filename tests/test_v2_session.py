@@ -113,8 +113,9 @@ def test_does_not_replay_an_upload_after_a_disconnect():
     assert [payload["method"] for _, _, payload in calls] == ["insert_test_file_fps"]
 
 
+@pytest.mark.parametrize("forced", [None, "restored", "directive"])
 def test_ordinary_v2_xdist_uses_a_result_that_arrives_after_workers_start(
-    pytester, monkeypatch
+    pytester, monkeypatch, forced
 ):
     from testmon.process_code import read_source_sha
 
@@ -132,13 +133,29 @@ def test_ordinary_v2_xdist_uses_a_result_that_arrives_after_workers_start(
 
         def test_second():
             pass
+
+        def test_third():
+            pass
     """
     target = "test_target.py::test_target"
     pytester.makepyfile(
         test_a=blocker,
         test_b=blocker,
-        test_target="def test_target(): assert False, 'matching pass was not received'",
+        test_target=(
+            ("# testmon: always-run\n" if forced == "directive" else "")
+            + "def test_target(): assert False, 'target executed'"
+        ),
     )
+    if forced == "restored":
+        pytester.makeconftest("""
+            import pytest
+
+            @pytest.hookimpl(trylast=True)
+            def pytest_sessionstart(session):
+                selection = session.config.pluginmanager.get_plugin("TestmonSelect")
+                selection.deselected_files = []
+                selection.deselected_tests = []
+        """)
     root = pytester.path
     source_digest = read_source_sha(root / "test_target.py")[1]
 
@@ -152,13 +169,17 @@ def test_ordinary_v2_xdist_uses_a_result_that_arrives_after_workers_start(
             },
             "fetch_unknown_files": [],
             "determine_tests": {"affected": [], "failing": []},
-            "all_test_executions": {},
-            "filenames": [],
+            "all_test_executions": {target: {"duration": 0.1, "failed": False}}
+            if forced == "restored"
+            else {},
+            "filenames": ["test_target.py"] if forced == "restored" else [],
             "fetch_saving_stats": [0] * 8,
         }.get(method)
         if method == "live_test_inputs":
             result = []
-            if (root / "running").exists() and target in payload["params"][1]:
+            if (root / "running").exists():
+                (root / "streamed").touch()
+            if (root / "streamed").exists() and target in payload["params"][1]:
                 result = [
                     dict(
                         test_name=target,
@@ -168,7 +189,6 @@ def test_ordinary_v2_xdist_uses_a_result_that_arrives_after_workers_start(
                         contents=source_digest,
                     )
                 ]
-                (root / "streamed").touch()
         return {"jsonrpc": "2.0", "id": payload["id"], "result": result}
 
     monkeypatch.setenv("TMNET_API_KEY", "fixture-key")
@@ -183,8 +203,14 @@ def test_ordinary_v2_xdist_uses_a_result_that_arrives_after_workers_start(
             "-o",
             f"tmnet_url={client._url}",
         )
-    result.assert_outcomes(passed=4)
-    assert sum(payload["method"] == "live_test_inputs" for _, _, payload in calls) >= 2
+    result.assert_outcomes(passed=6, failed=int(forced is not None))
+    queries = [
+        payload for _, _, payload in calls if payload["method"] == "live_test_inputs"
+    ]
+    if forced is None:
+        assert len(queries) >= 2
+    else:
+        assert queries and not any(target in call["params"][1] for call in queries)
     assert any(
         case.get("completed")
         for _, _, payload in calls

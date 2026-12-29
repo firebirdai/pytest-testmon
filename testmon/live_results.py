@@ -2,6 +2,7 @@
 
 import logging
 from collections import defaultdict
+from collections.abc import Callable
 from itertools import islice
 from pathlib import Path
 from threading import Condition, Thread
@@ -11,6 +12,7 @@ import pytest
 
 from testmon.file_inputs import input_identity, is_explicit_input
 from testmon.process_code import read_source_sha
+from testmon.runtime_inputs import test_requires_execution
 from testmon.v2_session import SessionError, V2Session
 
 LOG = logging.getLogger(__name__)
@@ -77,16 +79,25 @@ def matching_results(
 
     matching: dict[str, set[str]] = {}
     for (name, _, verdict), inputs in graphs.items():
-        if all(matches(edge) for edge in inputs):
+        if any(edge["path"] == name.partition("::")[0] for edge in inputs) and all(
+            matches(edge) for edge in inputs
+        ):
             matching.setdefault(name, set()).add(verdict)
     return {name for name, verdicts in matching.items() if verdicts == {"passed"}}
 
 
 class LiveResults:
-    def __init__(self, session: V2Session, execution: int, root: Path):
+    def __init__(
+        self,
+        session: V2Session,
+        execution: int,
+        root: Path,
+        reuse_veto: Callable[[str], bool],
+    ):
         self.session = session.separate_connection(LOOKUP_TIMEOUT)
         self.execution = execution
         self.root = root.resolve()
+        self.reuse_veto = reuse_veto
         self.pending: list[str] = []
         self.available: set[str] = set()
         self.used: set[str] = set()
@@ -106,6 +117,11 @@ class LiveResults:
     @pytest.hookimpl(optionalhook=True)
     def pytest_configure_node(self, node):
         node.workerinput["testmon_live_results"] = True
+
+    def eligible(self, nodeid: str) -> bool:
+        return not self.reuse_veto(nodeid) and not test_requires_execution(
+            self.root, nodeid.partition("::")[0]
+        )
 
     def watch(self, nodeids: list[str]) -> None:
         with self.changed:
@@ -130,21 +146,26 @@ class LiveResults:
 
     def follow(self) -> None:
         identities: dict[str, str | None] = {}
-        try:
-            while True:
-                with self.changed:
-                    self.changed.wait_for(lambda: self.closed or self.pending)
-                    if self.closed:
-                        return
-                    names = self.pending
-                available = self.read(names, identities)
-                with self.changed:
-                    self.available = available.intersection(self.pending)
-                    self.changed.wait_for(lambda: self.closed, LOOKUP_INTERVAL)
-        except SessionError as error:
-            LOG.warning("Testmon live results unavailable: %s", error)
+        delay = LOOKUP_INTERVAL
+        while True:
             with self.changed:
-                self.available.clear()
+                self.changed.wait_for(lambda: self.closed or self.pending)
+                if self.closed:
+                    return
+                pending = self.pending
+            names = [name for name in pending if self.eligible(name)]
+            try:
+                available = self.read(names, identities) if names else set()
+            except SessionError as error:
+                if delay == LOOKUP_INTERVAL:
+                    LOG.warning("Testmon live results unavailable: %s", error)
+                delay = min(2 * delay, 5)
+                available = set()
+            else:
+                delay = LOOKUP_INTERVAL
+            with self.changed:
+                self.available = available.intersection(self.pending)
+                self.changed.wait_for(lambda: self.closed, delay)
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_sessionfinish(self, session):
@@ -182,7 +203,8 @@ class LiveResults:
 class CompletedObservations:
     """Hold a pass until pytest has reported every fixture finalizer it used."""
 
-    def __init__(self):
+    def __init__(self, restored: Callable[[str], bool] | None = None):
+        self.restored = restored
         self.fixtures: dict[str, set[str]] = {}
         self.closed: dict[str, tuple[str, bool]] = {}
         self.safe_phases: dict[str, dict[str, bool]] = {}
@@ -211,7 +233,14 @@ class CompletedObservations:
                     recheck.update(self.waiters.pop(fixture, ()))
             phases = self.safe_phases.pop(name, {})
             fixtures = self.fixtures.pop(name, set())
-            if all(phases.get(phase) for phase in ("setup", "call", "teardown")):
+            complete = bool(record["deps"]) and all(
+                dep["fsha"] for dep in record["deps"]
+            )
+            if (
+                complete
+                and (self.restored is None or not self.restored(name))
+                and all(phases.get(phase) for phase in ("setup", "call", "teardown"))
+            ):
                 if fixtures:
                     self.pending[name] = (record, fixtures)
                     recheck.add(name)
@@ -243,7 +272,10 @@ class CompletedObservations:
                 by_file = {}
                 for dep in dependencies:
                     key = dep["filename"]
-                    if key in by_file and by_file[key]["fsha"] != dep["fsha"]:
+                    if not dep["fsha"] or (
+                        key in by_file and by_file[key]["fsha"] != dep["fsha"]
+                    ):
+                        ready[name] = dict(record, deps=dependencies)
                         break
                     if key in by_file:
                         dep = dict(

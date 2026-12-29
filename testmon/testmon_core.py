@@ -26,6 +26,8 @@ from coverage.exceptions import CoverageException
 from testmon import db
 from testmon.file_inputs import input_checksums, input_identity, is_explicit_input
 from testmon import TESTMON_VERSION as TM_CLIENT_VERSION
+from testmon.runtime_inputs import OPAQUE
+
 from testmon.common import (
     get_logger,
     get_system_packages,
@@ -748,12 +750,15 @@ class TestmonCollector:
                     files_lines.setdefault(file, set()).add(lineno)
         nodes_files_lines.pop(dont_include, None)
         self.batched_test_names.discard(dont_include)
+        observed_names = set(nodes_files_lines)
         nodes_files_lines = {
             name: covered
             for name, covered in nodes_files_lines.items()
             if name in self.batched_test_names
         }
         for test_name in self.batched_test_names:
+            if self.streaming and test_name not in observed_names:
+                self.file_inputs.setdefault(test_name, {})[OPAQUE] = None
             if home_file(test_name) not in nodes_files_lines.setdefault(test_name, {}):
                 nodes_files_lines[test_name].setdefault(home_file(test_name), {1})
         return nodes_files_lines, files_lines
