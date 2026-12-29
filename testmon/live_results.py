@@ -2,10 +2,11 @@
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from itertools import islice
 from pathlib import Path
 from threading import Condition, Thread
+from time import monotonic
 from typing import TypedDict
 
 import pytest
@@ -19,6 +20,7 @@ LOG = logging.getLogger(__name__)
 LOOKUP_SIZE = 128
 LOOKUP_INTERVAL = 0.5
 LOOKUP_TIMEOUT = 3
+PEER_HINT_TTL = 5
 
 
 class InputRow(TypedDict):
@@ -99,6 +101,10 @@ class LiveResults:
         self.root = root.resolve()
         self.reuse_veto = reuse_veto
         self.pending: list[str] = []
+        self.active: tuple[str, ...] = ()
+        self.candidates: tuple[str, ...] = ()
+        self.peer_scopes: frozenset[str] = frozenset()
+        self.work_valid_until = 0.0
         self.available: set[str] = set()
         self.used: set[str] = set()
         self.started = False
@@ -123,15 +129,54 @@ class LiveResults:
             self.root, nodeid.partition("::")[0]
         )
 
-    def watch(self, nodeids: list[str]) -> None:
+    def watch(
+        self,
+        nodeids: list[str],
+        *,
+        active: Iterable[str] = (),
+        candidates: Iterable[str] = (),
+    ) -> None:
+        active_batch = tuple(islice(active, LOOKUP_SIZE))
+        candidate_batch = tuple(islice(candidates, LOOKUP_SIZE))
         with self.changed:
-            if self.pending == nodeids:
+            if (self.pending, self.active, self.candidates) == (
+                nodeids,
+                active_batch,
+                candidate_batch,
+            ):
                 return
             self.pending = nodeids
+            self.active = active_batch
+            self.candidates = candidate_batch
             self.changed.notify()
-            if nodeids and not self.started:
+            if (nodeids or active_batch or candidate_batch) and not self.started:
                 self.started = True
                 self.reader.start()
+
+    def busy_scopes(self) -> frozenset[str]:
+        with self.changed:
+            if monotonic() >= self.work_valid_until:
+                return frozenset()
+            return self.peer_scopes
+
+    def report_work(self, active: tuple[str, ...], candidates: tuple[str, ...]) -> None:
+        try:
+            reply = self.session.live_work(self.execution, active, candidates)
+        except SessionError:
+            reply = None
+        requested = set(candidates)
+        busy = (
+            frozenset(
+                name.partition("::")[0]
+                for name in reply
+                if isinstance(name, str) and name in requested
+            )
+            if isinstance(reply, list)
+            else frozenset()
+        )
+        with self.changed:
+            self.peer_scopes = busy
+            self.work_valid_until = monotonic() + PEER_HINT_TTL
 
     def reuse(self, nodeid: str) -> bool:
         with self.changed:
@@ -147,12 +192,23 @@ class LiveResults:
     def follow(self) -> None:
         identities: dict[str, str | None] = {}
         delay = LOOKUP_INTERVAL
+        reported_active = False
         while True:
             with self.changed:
-                self.changed.wait_for(lambda: self.closed or self.pending)
+                self.changed.wait_for(
+                    lambda: (
+                        self.closed
+                        or self.pending
+                        or self.active
+                        or self.candidates
+                        or reported_active
+                    )
+                )
                 if self.closed:
                     return
                 pending = self.pending
+                active = self.active
+                candidates = self.candidates
             names = [name for name in pending if self.eligible(name)]
             try:
                 available = self.read(names, identities) if names else set()
@@ -165,6 +221,12 @@ class LiveResults:
                 delay = LOOKUP_INTERVAL
             with self.changed:
                 self.available = available.intersection(self.pending)
+                if self.closed:
+                    return
+            if active or candidates or reported_active:
+                self.report_work(active, candidates)
+            reported_active = bool(active)
+            with self.changed:
                 self.changed.wait_for(lambda: self.closed, delay)
 
     @pytest.hookimpl(tryfirst=True)

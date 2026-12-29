@@ -32,7 +32,18 @@ Please <a href="https://www.testmon.net/">SIGN UP</a> and we'll contact you shor
 
 Remote selection uses the v2 session API. Run pytest with `--tmnet`, set
 `tmnet_url` to the deployed Testmon server's base URL, and provide
-`TMNET_API_KEY`. On a runner publishing shared proofs, load
+`TMNET_API_KEY`.
+
+Ordinary xdist runs using `--dist loadfile` automatically check for matching
+observations as they schedule tests. The controller also reports tests already
+assigned to its workers and asks about upcoming work. A fresh peer hint lets
+it start with a different unassigned file. Each file keeps its worker affinity.
+If every file has a peer hint, or the server can't provide one, dispatch
+continues. Skipping a test still requires matching completed evidence.
+
+#### Publish proofs for a declared manifest
+
+On a runner publishing shared proofs, load
 `-p testmon.proof_events` and set
 `TESTMON_V2_PROOF_URL`, `TESTMON_V2_PROOF_MANIFEST`, and the existing
 `TMNET_API_KEY`. Each manifest entry is keyed by a pytest node ID or a relative

@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from testmon.file_inputs import FILE_INPUT_PREFIX, active_files, file_identity
 from testmon.live_results import CompletedObservations, matching_results
 from testmon.process_code import read_source_sha
@@ -110,3 +112,114 @@ def test_runtime_read_tracks_the_file_and_a_subprocess_is_incomplete(tmp_path):
         observations.record(phase(case, when))
     record = dict(deps=[dict(filename=OPAQUE, fsha=None, method_checksums=[-1])])
     assert observations.accept({case: record}) == {case: record}
+
+
+def test_live_scheduler_avoids_peer_files_without_waiting_or_splitting():
+    from collections import deque
+
+    pytest.importorskip("xdist")
+    from testmon.proof_scheduler import LiveLoadFileScheduling
+
+    busy_file = deque(["test_busy.py::test_first", "test_busy.py::test_second"])
+    free_file = deque(["test_free.py::test_first", "test_free.py::test_second"])
+    scheduler = object.__new__(LiveLoadFileScheduling)
+    scheduler.results = SimpleNamespace(busy_scopes=lambda: frozenset({"test_busy.py"}))
+    scheduler._unassigned = deque(
+        [("test_busy.py", busy_file), ("test_free.py", free_file)]
+    )
+
+    assert scheduler.take_group() == ("test_free.py", free_file)
+    assert scheduler.take_group() == ("test_busy.py", busy_file)
+
+
+def test_live_scheduler_reports_assigned_lookahead_and_unassigned_candidates():
+    from collections import deque
+
+    pytest.importorskip("xdist")
+    from testmon.proof_scheduler import LiveLoadFileScheduling
+
+    reports = []
+
+    def watch(names, *, active, candidates):
+        reports.append((names, list(active), list(candidates)))
+
+    running, looked_ahead, remainder, candidate = (
+        "test_active.py::test_running",
+        "test_active.py::test_lookahead",
+        "test_active.py::test_undispatched",
+        "test_other.py::test_candidate",
+    )
+    scheduler = object.__new__(LiveLoadFileScheduling)
+    scheduler.assigned_work = {
+        "worker": {"test_active.py": {running: False, looked_ahead: False}}
+    }
+    scheduler._remainder = {"worker": ("test_active.py", deque([remainder]))}
+    scheduler._unassigned = deque([("test_other.py", deque([candidate]))])
+    scheduler.results = SimpleNamespace(watch=watch)
+
+    scheduler.plan_ahead()
+
+    assert reports == [([remainder, candidate], [running, looked_ahead], [candidate])]
+
+
+def test_live_work_bounds_reports_and_expired_or_failed_advice_is_unusable(tmp_path):
+    from testmon.live_results import LOOKUP_SIZE, LiveResults
+    from testmon.v2_session import SessionError
+
+    active = [f"test_running.py::test_{index}" for index in range(LOOKUP_SIZE + 1)]
+    candidates = [f"test_other.py::test_{index}" for index in range(LOOKUP_SIZE + 1)]
+
+    class PeerSession:
+        def separate_connection(self, timeout):
+            return self
+
+        def live_work(self, execution, assigned, waiting):
+            assert execution == 41
+            assert list(assigned) == active[:LOOKUP_SIZE]
+            assert list(waiting) == candidates[:LOOKUP_SIZE]
+            return [waiting[0], "test_unrequested.py::test_unrequested"]
+
+    results = LiveResults(PeerSession(), 41, tmp_path, lambda _: False)
+    results.started = True
+    results.watch([], active=active, candidates=candidates)
+    results.report_work(results.active, results.candidates)
+    assert results.busy_scopes() == {"test_other.py"}
+
+    results.work_valid_until = 0.0
+    assert not results.busy_scopes()
+
+    def unavailable(*args):
+        raise SessionError("unavailable")
+
+    results.session.live_work = unavailable
+    results.report_work(results.active, results.candidates)
+    assert not results.busy_scopes()
+
+
+def test_live_scheduler_varies_equal_size_file_order_without_reordering_cases():
+    from collections import deque
+
+    pytest.importorskip("xdist")
+    from testmon.proof_scheduler import LiveLoadFileScheduling
+
+    files = {
+        f"test_{index}.py": deque(
+            [f"test_{index}.py::test_first", f"test_{index}.py::test_second"]
+        )
+        for index in range(12)
+    }
+    scheduler = object.__new__(LiveLoadFileScheduling)
+    scheduler.config = SimpleNamespace(option=SimpleNamespace(loadscopereorder=True))
+    scheduler.results = SimpleNamespace(execution=41)
+    scheduler.plan_ahead = lambda: None
+    scheduler._unassigned = deque()
+
+    scheduler.prepare_groups(files)
+    first_order = list(scheduler._unassigned)
+    scheduler._unassigned.clear()
+    scheduler.results.execution = 42
+    scheduler.prepare_groups(files)
+    second_order = list(scheduler._unassigned)
+
+    assert first_order != second_order
+    assert dict(first_order) == dict(second_order) == files

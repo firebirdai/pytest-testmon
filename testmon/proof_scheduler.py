@@ -61,6 +61,9 @@ class IncrementalLoadFileScheduling(LoadFileScheduling):
     def plan_ahead(self) -> None:
         pass
 
+    def take_group(self) -> tuple[str, deque[str]]:
+        return self._unassigned.popleft()
+
     def _reschedule(self, node: WorkerController) -> None:
         if node.shutting_down or node not in self.registered_collections:
             return
@@ -71,7 +74,7 @@ class IncrementalLoadFileScheduling(LoadFileScheduling):
             if node not in self._remainder:
                 if not self._unassigned:
                     break
-                self._remainder[node] = self._unassigned.popleft()
+                self._remainder[node] = self.take_group()
             scope, remaining = self._remainder[node]
             nodeid = remaining.popleft()
             if not remaining:
@@ -217,15 +220,40 @@ class LiveLoadFileScheduling(IncrementalLoadFileScheduling):
     def prepare_groups(self, groups: dict[str, deque[str]]) -> None:
         work = groups.items()
         if self.config.option.loadscopereorder:
-            work = sorted(work, key=lambda entry: -len(entry[1]))
+            work = sorted(
+                work,
+                key=lambda entry: (
+                    -len(entry[1]),
+                    sha256(f"{self.results.execution}:{entry[0]}".encode()).digest(),
+                ),
+            )
         self._unassigned.extend(work)
         self.plan_ahead()
 
+    def take_group(self) -> tuple[str, deque[str]]:
+        busy = self.results.busy_scopes()
+        if busy:
+            for index, group in enumerate(self._unassigned):
+                if group[0] not in busy:
+                    del self._unassigned[index]
+                    return group
+        return super().take_group()
+
     def plan_ahead(self) -> None:
-        remainders = [cases for _, cases in self._remainder.values()]
-        untouched = (cases for _, cases in self._unassigned)
-        names = islice(chain.from_iterable(chain(remainders, untouched)), LOOKUP_SIZE)
-        self.results.watch(list(names))
+        remainders = (cases for _, cases in self._remainder.values())
+        candidates = list(
+            islice(
+                chain.from_iterable(cases for _, cases in self._unassigned), LOOKUP_SIZE
+            )
+        )
+        names = islice(chain(chain.from_iterable(remainders), candidates), LOOKUP_SIZE)
+        active = (
+            nodeid
+            for assigned in self.assigned_work.values()
+            for group in assigned.values()
+            for nodeid in group
+        )
+        self.results.watch(list(names), active=active, candidates=candidates)
 
     def reuse(self, scope: str, nodeid: str) -> bool:
         return self.results.reuse(nodeid)
