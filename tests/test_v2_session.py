@@ -9,6 +9,8 @@ import pytest
 
 from testmon.v2_session import SessionError, V2Session
 
+pytest_plugins = ("pytester",)
+
 
 @contextmanager
 def session_server(status, reply, *, disconnect_first=False):
@@ -109,3 +111,83 @@ def test_does_not_replay_an_upload_after_a_disconnect():
             client.insert_test_file_fps({"case": {}}, 3)
 
     assert [payload["method"] for _, _, payload in calls] == ["insert_test_file_fps"]
+
+
+def test_ordinary_v2_xdist_uses_a_result_that_arrives_after_workers_start(
+    pytester, monkeypatch
+):
+    from testmon.process_code import read_source_sha
+
+    pytest.importorskip("xdist")
+    blocker = """
+        from pathlib import Path
+        from time import monotonic, sleep
+
+        def test_first():
+            Path("running").touch()
+            deadline = monotonic() + 5
+            while not Path("streamed").exists() and monotonic() < deadline:
+                sleep(0.02)
+            assert Path("streamed").exists()
+
+        def test_second():
+            pass
+    """
+    target = "test_target.py::test_target"
+    pytester.makepyfile(
+        test_a=blocker,
+        test_b=blocker,
+        test_target="def test_target(): assert False, 'matching pass was not received'",
+    )
+    root = pytester.path
+    source_digest = read_source_sha(root / "test_target.py")[1]
+
+    def reply(payload):
+        method = payload["method"]
+        result = {
+            "initiate_execution": {
+                "exec_id": 3,
+                "packages_changed": False,
+                "filenames": [],
+            },
+            "fetch_unknown_files": [],
+            "determine_tests": {"affected": [], "failing": []},
+            "all_test_executions": {},
+            "filenames": [],
+            "fetch_saving_stats": [0] * 8,
+        }.get(method)
+        if method == "live_test_inputs":
+            result = []
+            if (root / "running").exists() and target in payload["params"][1]:
+                result = [
+                    dict(
+                        test_name=target,
+                        fingerprint="finished",
+                        verdict="passed",
+                        path="test_target.py",
+                        contents=source_digest,
+                    )
+                ]
+                (root / "streamed").touch()
+        return {"jsonrpc": "2.0", "id": payload["id"], "result": result}
+
+    monkeypatch.setenv("TMNET_API_KEY", "fixture-key")
+    with session_server(200, reply) as (client, calls):
+        result = pytester.runpytest_subprocess(
+            "-n",
+            "2",
+            "--dist",
+            "loadfile",
+            "--testmon",
+            "--tmnet",
+            "-o",
+            f"tmnet_url={client._url}",
+        )
+    result.assert_outcomes(passed=4)
+    assert sum(payload["method"] == "live_test_inputs" for _, _, payload in calls) >= 2
+    assert any(
+        case.get("completed")
+        for _, _, payload in calls
+        if payload["method"] == "insert_test_file_fps"
+        for case in payload["params"][0].values()
+    )

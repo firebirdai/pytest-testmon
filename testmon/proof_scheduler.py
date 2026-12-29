@@ -2,6 +2,7 @@
 
 from collections import deque
 from hashlib import sha256
+from itertools import chain, islice
 from threading import Thread
 from typing import TYPE_CHECKING
 
@@ -10,17 +11,19 @@ from xdist.remote import Producer
 from xdist.scheduler.loadfile import LoadFileScheduling
 from xdist.workermanage import WorkerController
 
+from testmon.live_results import LOOKUP_SIZE
+
 if TYPE_CHECKING:
+    from testmon.live_results import LiveResults
     from testmon.proof_events import ProofEvents
 
 
-class ProofLoadFileScheduling(LoadFileScheduling):
+class IncrementalLoadFileScheduling(LoadFileScheduling):
     # xdist reads the next index before it starts the current test.
     LOOKAHEAD = 2
 
-    def __init__(self, config: Config, log: Producer, events: "ProofEvents") -> None:
+    def __init__(self, config: Config, log: Producer) -> None:
         super().__init__(config, log)
-        self.events = events
         self._unassigned: deque[tuple[str, deque[str]]] = deque()
         self._remainder: dict[WorkerController, tuple[str, deque[str]]] = {}
         self._indices: dict[str, int] = {}
@@ -39,22 +42,103 @@ class ProofLoadFileScheduling(LoadFileScheduling):
             if not self._check_nodes_have_same_collection():
                 return
             self.collection = list(next(iter(self.registered_collections.values())))
-            self.events.bind_collection(self.collection)
             self._indices = {
                 nodeid: index for index, nodeid in enumerate(self.collection)
             }
             groups: dict[str, deque[str]] = {}
             for nodeid in self.collection:
                 groups.setdefault(self._split_scope(nodeid), deque()).append(nodeid)
-            if self.config.option.loadscopereorder:
-                self._plan_incrementally(groups)
-            else:
-                self.events.plan(self.collection)
-            self._unassigned.extend(self._order_file_groups(groups))
-            if self.events.joined:
-                Thread(target=self.events.watch_joined, daemon=True).start()
+            self.prepare_groups(groups)
         for node in self.nodes:
             self._reschedule(node)
+
+    def prepare_groups(self, groups: dict[str, deque[str]]) -> None:
+        self._unassigned.extend(groups.items())
+
+    def reuse(self, scope: str, nodeid: str) -> bool:
+        return False
+
+    def plan_ahead(self) -> None:
+        pass
+
+    def _reschedule(self, node: WorkerController) -> None:
+        if node.shutting_down or node not in self.registered_collections:
+            return
+        assigned = self.assigned_work[node]
+        slots = self.LOOKAHEAD - self._pending_of(assigned)
+        indices = []
+        while slots > 0:
+            if node not in self._remainder:
+                if not self._unassigned:
+                    break
+                self._remainder[node] = self._unassigned.popleft()
+            scope, remaining = self._remainder[node]
+            nodeid = remaining.popleft()
+            if not remaining:
+                del self._remainder[node]
+            if self.reuse(scope, nodeid):
+                continue
+            assigned.setdefault(scope, {})[nodeid] = False
+            indices.append(self._indices[nodeid])
+            slots -= 1
+        if indices:
+            node.send_runtest_some(indices)
+        self.plan_ahead()
+        if (
+            not self._priming_workers
+            and node not in self._remainder
+            and not self._unassigned
+        ):
+            # A shutdown marker supplies lookahead for the worker's final item.
+            node.shutdown()
+
+    def mark_test_complete(
+        self, node: WorkerController, item_index: int, duration: float = 0
+    ) -> None:
+        nodeid = self.registered_collections[node][item_index]
+        scope = self._split_scope(nodeid)
+        assigned = self.assigned_work[node][scope]
+        del assigned[nodeid]
+        if not assigned:
+            del self.assigned_work[node][scope]
+        self._reschedule(node)
+
+    def remove_node(self, node: WorkerController) -> str | None:
+        assigned = self.assigned_work.pop(node)
+        crashitem = next(
+            (nodeid for group in assigned.values() for nodeid in group), None
+        )
+        retry = {scope: deque(group) for scope, group in assigned.items()}
+        if remainder := self._remainder.pop(node, None):
+            scope, pending = remainder
+            retry.setdefault(scope, deque()).extend(pending)
+        self._unassigned.extend(retry.items())
+        for worker in self.nodes:
+            self._reschedule(worker)
+        return crashitem
+
+
+class ProofLoadFileScheduling(IncrementalLoadFileScheduling):
+    def __init__(self, config: Config, log: Producer, events: "ProofEvents") -> None:
+        super().__init__(config, log)
+        self.events = events
+
+    def prepare_groups(self, groups: dict[str, deque[str]]) -> None:
+        assert self.collection is not None
+        self.events.bind_collection(self.collection)
+        if self.config.option.loadscopereorder:
+            self._plan_incrementally(groups)
+        else:
+            self.events.plan(self.collection)
+        self._unassigned.extend(self._order_file_groups(groups))
+        if self.events.joined:
+            Thread(target=self.events.watch_joined, daemon=True).start()
+
+    def reuse(self, scope: str, nodeid: str) -> bool:
+        if self.events.reuse_before_dispatch(nodeid):
+            return True
+        self.events.dispatched_files.add(scope)
+        return False
 
     def _plan_incrementally(self, groups: dict[str, deque[str]]) -> None:
         waiting = {
@@ -124,58 +208,24 @@ class ProofLoadFileScheduling(LoadFileScheduling):
 
         return sorted(groups.items(), key=priority)
 
-    def _reschedule(self, node: WorkerController) -> None:
-        if node.shutting_down or node not in self.registered_collections:
-            return
-        assigned = self.assigned_work[node]
-        slots = self.LOOKAHEAD - self._pending_of(assigned)
-        indices = []
-        while slots > 0:
-            if node not in self._remainder:
-                if not self._unassigned:
-                    break
-                self._remainder[node] = self._unassigned.popleft()
-            scope, remaining = self._remainder[node]
-            nodeid = remaining.popleft()
-            if not remaining:
-                del self._remainder[node]
-            if self.events.reuse_before_dispatch(nodeid):
-                continue
-            self.events.dispatched_files.add(scope)
-            assigned.setdefault(scope, {})[nodeid] = False
-            indices.append(self._indices[nodeid])
-            slots -= 1
-        if indices:
-            node.send_runtest_some(indices)
-        if (
-            not self._priming_workers
-            and node not in self._remainder
-            and not self._unassigned
-        ):
-            # A shutdown marker supplies lookahead for the worker's final item.
-            node.shutdown()
 
-    def mark_test_complete(
-        self, node: WorkerController, item_index: int, duration: float = 0
-    ) -> None:
-        nodeid = self.registered_collections[node][item_index]
-        scope = self._split_scope(nodeid)
-        assigned = self.assigned_work[node][scope]
-        del assigned[nodeid]
-        if not assigned:
-            del self.assigned_work[node][scope]
-        self._reschedule(node)
+class LiveLoadFileScheduling(IncrementalLoadFileScheduling):
+    def __init__(self, config: Config, log: Producer, results: "LiveResults") -> None:
+        super().__init__(config, log)
+        self.results = results
 
-    def remove_node(self, node: WorkerController) -> str | None:
-        assigned = self.assigned_work.pop(node)
-        crashitem = next(
-            (nodeid for group in assigned.values() for nodeid in group), None
-        )
-        retry = {scope: deque(group) for scope, group in assigned.items()}
-        if remainder := self._remainder.pop(node, None):
-            scope, pending = remainder
-            retry.setdefault(scope, deque()).extend(pending)
-        self._unassigned.extend(retry.items())
-        for worker in self.nodes:
-            self._reschedule(worker)
-        return crashitem
+    def prepare_groups(self, groups: dict[str, deque[str]]) -> None:
+        work = groups.items()
+        if self.config.option.loadscopereorder:
+            work = sorted(work, key=lambda entry: -len(entry[1]))
+        self._unassigned.extend(work)
+        self.plan_ahead()
+
+    def plan_ahead(self) -> None:
+        remainders = [cases for _, cases in self._remainder.values()]
+        untouched = (cases for _, cases in self._unassigned)
+        names = islice(chain.from_iterable(chain(remainders, untouched)), LOOKUP_SIZE)
+        self.results.watch(list(names))
+
+    def reuse(self, scope: str, nodeid: str) -> bool:
+        return self.results.reuse(nodeid)

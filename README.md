@@ -123,3 +123,16 @@ do not change the selection input. Explicit reads during a pytest collector
 also become inputs to the cases it collects. That lets Testmon revisit a
 collector when a new file can add a parameterized case. Reads made by a
 subprocess still need separate tracking.
+
+### Collaborative results with xdist
+
+When remote Testmon selection is active and pytest uses xdist's
+`--dist loadfile`, the controller checks upcoming tests for completed results
+from other live sessions. It matches observed inputs, keeps each file on one
+worker, and runs ready work without waiting for another session. Reuse does
+not require a runner profile or a second collection. An explicit full run
+continues to execute all selected pytest items.
+
+The controller confirms results skipped through the live lookup before
+reporting success. Testmon records passes for reuse once pytest has reported
+their setup, call, teardown, and shared fixture finalizers.

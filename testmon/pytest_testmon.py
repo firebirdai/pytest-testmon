@@ -10,6 +10,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 
 from pathlib import Path
+from inspect import getsourcefile
 import pytest
 
 from _pytest.config import ExitCode, Config
@@ -29,7 +30,14 @@ from testmon.testmon_core import (
     REMOTE_TIMEOUT,
 )
 from testmon import configure
-from testmon.file_inputs import active_files, record_input
+from testmon.file_inputs import (
+    FILE_INPUT_PREFIX,
+    active_files,
+    file_identity,
+    record_input,
+)
+from testmon.live_results import CompletedObservations, LiveResults
+from testmon.proof_events import SharedFixtureReports
 from testmon.common import get_logger, get_system_packages
 from testmon.v2_session import V2Session
 
@@ -205,6 +213,7 @@ def init_testmon_data(config: Config):
     )
     testmon_data.determine_stable()
     config.testmon_data = testmon_data
+    config.testmon_v2_session = rpc_proxy if isinstance(rpc_proxy, V2Session) else None
 
 
 def get_running_as(config):
@@ -256,6 +265,29 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
             "TestmonSelect",
         )
 
+    running_as = get_running_as(config)
+    live_worker = getattr(config, "workerinput", {}).get("testmon_live_results", False)
+    live_controller = (
+        should_select
+        and should_collect
+        and running_as == "controller"
+        and config.option.dist == "loadfile"
+        and config.testmon_v2_session is not None
+        and not config.option.collectonly
+        and not config.pluginmanager.hasplugin("testmon.sharded_collection")
+        and not os.environ.get("TESTMON_V2_PROOF_MANIFEST")
+        and not os.environ.get("TESTMON_V2_PROOF_REPAIR")
+    )
+    if live_worker:
+        config.pluginmanager.register(SharedFixtureReports())
+    if live_controller:
+        config.pluginmanager.register(
+            LiveResults(
+                config.testmon_v2_session, config.testmon_data.exec_id, config.rootpath
+            ),
+            "testmon-v2-live-results",
+        )
+
     if should_collect:
         config.pluginmanager.register(
             TestmonCollect(
@@ -263,9 +295,12 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
                     str(config.rootpath),
                     testmon_labels=testmon_options(config),
                     cov_plugin=cov_plugin,
+                    streaming=live_worker,
                 ),
                 config.testmon_data,
-                running_as=get_running_as(config),
+                running_as=running_as,
+                live_worker=live_worker,
+                completed=CompletedObservations() if live_controller else None,
             ),
             "TestmonCollect",
         )
@@ -390,11 +425,20 @@ def pytest_unconfigure(config):
 
 class TestmonCollect:
     def __init__(
-        self, testmon, testmon_data: TestmonData, running_as="single", cov_plugin=None
+        self,
+        testmon,
+        testmon_data: TestmonData,
+        running_as="single",
+        cov_plugin=None,
+        *,
+        live_worker=False,
+        completed=None,
     ):
         self.testmon_data: TestmonData = testmon_data
         self.testmon: TestmonCollector = testmon
         self._running_as = running_as
+        self.live_worker = live_worker
+        self.completed = completed
 
         self.reports = defaultdict(lambda: {})
         self.raw_test_names = []
@@ -440,6 +484,17 @@ class TestmonCollect:
     def pytest_runtest_protocol(self, item, nextitem):  # pylint: disable=unused-argument
         self.testmon.start_testmon(item.nodeid, nextitem.nodeid if nextitem else None)
         observed = self.testmon.file_inputs.setdefault(item.nodeid, {})
+        if self.live_worker:
+            root = self.testmon.input_root
+            paths = [item.config.inipath] if item.config.inipath else []
+            for directory in item.path.parents:
+                if not directory.is_relative_to(root):
+                    break
+                paths.append(directory / "conftest.py")
+            for path in paths:
+                if path.is_relative_to(root):
+                    name = FILE_INPUT_PREFIX + path.relative_to(root).as_posix()
+                    record_input(observed, name, file_identity(root, name))
         if self.collection_inputs:
             for collector in item.listchain():
                 for name, identity in self.collection_inputs.get(collector, {}).items():
@@ -461,9 +516,35 @@ class TestmonCollect:
         root, enclosing = scope
         observed: dict[str, str | None] = {}
         token = active_files.set((root, observed))
+        coverage = self.testmon.cov if self.live_worker else None
+        fixture_context = f"@testmon-fixture:{id(fixturedef)}"
+        previous_context = self.testmon.current_context
+        if coverage:
+            self.testmon.current_context = fixture_context
+            coverage.switch_context(fixture_context)
         try:
             yield
         finally:
+            if coverage:
+                coverage.switch_context(previous_context)
+                self.testmon.current_context = previous_context
+                data = coverage.get_data()
+                data.set_query_context(fixture_context)
+                try:
+                    for path in data.measured_files():
+                        source_path = Path(path)
+                        if data.lines(path) and source_path.is_relative_to(root):
+                            name = (
+                                FILE_INPUT_PREFIX
+                                + source_path.relative_to(root).as_posix()
+                            )
+                            record_input(observed, name, file_identity(root, name))
+                finally:
+                    data.set_query_contexts(None)
+                source = getsourcefile(fixturedef.func)
+                if source and Path(source).is_relative_to(root):
+                    name = FILE_INPUT_PREFIX + Path(source).relative_to(root).as_posix()
+                    record_input(observed, name, file_identity(root, name))
             active_files.reset(token)
             resolved = request._fixture_defs
             # A fixture with request can resolve dependencies dynamically.
@@ -508,6 +589,8 @@ class TestmonCollect:
             return
 
         self.reports[report.nodeid][report.when] = report
+        if self.completed is not None:
+            self.completed.record(report)
         nodes_files_lines = getattr(report, "nodes_files_lines", None)
         if report.when == "teardown" and nodes_files_lines:
             self._save_fingerprint_batch(nodes_files_lines)
@@ -518,7 +601,10 @@ class TestmonCollect:
         fingerprints = self.testmon_data.get_tests_fingerprints(
             nodes_files_lines, self.reports
         )
-        self.testmon_data.save_test_execution_file_fps(fingerprints)
+        if self.completed is not None:
+            fingerprints = self.completed.accept(fingerprints)
+        if fingerprints:
+            self.testmon_data.save_test_execution_file_fps(fingerprints)
         for nodeid in nodes_files_lines:
             del self.reports[nodeid]
 

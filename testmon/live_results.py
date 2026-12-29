@@ -1,0 +1,261 @@
+"""Reuse completed observations during ordinary xdist dispatch."""
+
+import logging
+from collections import defaultdict
+from itertools import islice
+from pathlib import Path
+from threading import Condition, Thread
+from typing import TypedDict
+
+import pytest
+
+from testmon.file_inputs import input_identity, is_explicit_input
+from testmon.process_code import read_source_sha
+from testmon.v2_session import SessionError, V2Session
+
+LOG = logging.getLogger(__name__)
+LOOKUP_SIZE = 128
+LOOKUP_INTERVAL = 0.5
+LOOKUP_TIMEOUT = 3
+
+
+class InputRow(TypedDict):
+    test_name: str
+    fingerprint: str
+    verdict: str
+    path: str
+    contents: str
+
+
+def matching_results(
+    response: object, nodeids: list[str], root: Path, identities: dict[str, str | None]
+) -> set[str]:
+    """Match all recorded edges. A matching failure wins over any pass."""
+    if not isinstance(response, list):
+        raise SessionError("Invalid Testmon live input response")
+    requested = set(nodeids)
+    graphs: dict[tuple[str, str, str], list[InputRow]] = {}
+    for row in response:
+        if not isinstance(row, dict) or any(
+            not isinstance(row.get(field), str) for field in InputRow.__annotations__
+        ):
+            raise SessionError("Invalid Testmon live input row")
+        name, fingerprint, verdict = (
+            row["test_name"],
+            row["fingerprint"],
+            row["verdict"],
+        )
+        if (
+            name not in requested
+            or verdict not in {"passed", "failed"}
+            or not fingerprint
+        ):
+            raise SessionError("Unexpected Testmon live result")
+        graphs.setdefault((name, fingerprint, verdict), []).append(row)
+
+    def matches(edge: InputRow) -> bool:
+        name = edge["path"]
+        if not edge["contents"] or not name:
+            return False
+        if name not in identities:
+            if is_explicit_input(name):
+                identities[name] = input_identity(root, name)
+            else:
+                relative = Path(name)
+                path = root / relative
+                try:
+                    identities[name] = (
+                        read_source_sha(path)[1]
+                        if not relative.is_absolute()
+                        and ".." not in relative.parts
+                        and path.resolve().is_relative_to(root)
+                        else None
+                    )
+                except (OSError, RuntimeError, ValueError):
+                    identities[name] = None
+        return identities[name] == edge["contents"]
+
+    matching: dict[str, set[str]] = {}
+    for (name, _, verdict), inputs in graphs.items():
+        if all(matches(edge) for edge in inputs):
+            matching.setdefault(name, set()).add(verdict)
+    return {name for name, verdicts in matching.items() if verdicts == {"passed"}}
+
+
+class LiveResults:
+    def __init__(self, session: V2Session, execution: int, root: Path):
+        self.session = session.separate_connection(LOOKUP_TIMEOUT)
+        self.execution = execution
+        self.root = root.resolve()
+        self.pending: list[str] = []
+        self.available: set[str] = set()
+        self.used: set[str] = set()
+        self.started = False
+        self.closed = False
+        self.changed = Condition()
+        self.reader = Thread(
+            target=self.follow, name="testmon-live-results", daemon=True
+        )
+
+    @pytest.hookimpl(optionalhook=True, tryfirst=True)
+    def pytest_xdist_make_scheduler(self, config, log):
+        from testmon.proof_scheduler import LiveLoadFileScheduling
+
+        return LiveLoadFileScheduling(config, log, self)
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_configure_node(self, node):
+        node.workerinput["testmon_live_results"] = True
+
+    def watch(self, nodeids: list[str]) -> None:
+        with self.changed:
+            if self.pending == nodeids:
+                return
+            self.pending = nodeids
+            self.changed.notify()
+            if nodeids and not self.started:
+                self.started = True
+                self.reader.start()
+
+    def reuse(self, nodeid: str) -> bool:
+        with self.changed:
+            if nodeid not in self.available:
+                return False
+            self.used.add(nodeid)
+            return True
+
+    def read(self, names: list[str], identities: dict[str, str | None]) -> set[str]:
+        response = self.session.live_test_inputs(self.execution, names)
+        return matching_results(response, names, self.root, identities)
+
+    def follow(self) -> None:
+        identities: dict[str, str | None] = {}
+        try:
+            while True:
+                with self.changed:
+                    self.changed.wait_for(lambda: self.closed or self.pending)
+                    if self.closed:
+                        return
+                    names = self.pending
+                available = self.read(names, identities)
+                with self.changed:
+                    self.available = available.intersection(self.pending)
+                    self.changed.wait_for(lambda: self.closed, LOOKUP_INTERVAL)
+        except SessionError as error:
+            LOG.warning("Testmon live results unavailable: %s", error)
+            with self.changed:
+                self.available.clear()
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_sessionfinish(self, session):
+        with self.changed:
+            self.closed = True
+            self.changed.notify()
+        if self.started:
+            self.reader.join()
+        valid = set()
+        try:
+            if not self.used:
+                return
+            names = iter(sorted(self.used))
+            identities: dict[str, str | None] = {}
+            if session.exitstatus == pytest.ExitCode.OK:
+                while batch := list(islice(names, LOOKUP_SIZE)):
+                    valid.update(self.read(batch, identities))
+                if invalidated := self.used.difference(valid):
+                    LOG.error(
+                        "Could not confirm %d reused Testmon results", len(invalidated)
+                    )
+                    session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        except SessionError as error:
+            LOG.error("Could not confirm reused Testmon results: %s", error)
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        finally:
+            LOG.info(
+                "Testmon live reuse: %d tests, %d confirmed",
+                len(self.used),
+                len(valid),
+            )
+            self.session.close()
+
+
+class CompletedObservations:
+    """Hold a pass until pytest has reported every fixture finalizer it used."""
+
+    def __init__(self):
+        self.fixtures: dict[str, set[str]] = {}
+        self.closed: dict[str, tuple[str, bool]] = {}
+        self.safe_phases: dict[str, dict[str, bool]] = {}
+        self.pending = {}
+        self.closing_inputs = {}
+        self.closers: dict[str, set[str]] = defaultdict(set)
+        self.waiters: dict[str, set[str]] = defaultdict(set)
+
+    def record(self, report) -> None:
+        passed = report.passed and not hasattr(report, "wasxfail")
+        if required := getattr(report, "testmon_required_fixtures", ()):
+            self.fixtures.setdefault(report.nodeid, set()).update(required)
+        phases = self.safe_phases.setdefault(report.nodeid, {})
+        phases[report.when] = phases.get(report.when, True) and passed
+        for fixture in getattr(report, "testmon_closed_fixtures", ()):
+            self.closed[fixture] = (report.nodeid, passed)
+            self.closers[report.nodeid].add(fixture)
+
+    def accept(self, fingerprints):
+        ready = {}
+        recheck = set()
+        for name, record in fingerprints.items():
+            if closing := self.closers.pop(name, None):
+                self.closing_inputs[name] = record["deps"]
+                for fixture in closing:
+                    recheck.update(self.waiters.pop(fixture, ()))
+            phases = self.safe_phases.pop(name, {})
+            fixtures = self.fixtures.pop(name, set())
+            if all(phases.get(phase) for phase in ("setup", "call", "teardown")):
+                if fixtures:
+                    self.pending[name] = (record, fixtures)
+                    recheck.add(name)
+                    for fixture in fixtures:
+                        closure = self.closed.get(fixture)
+                        if closure is None or closure[0] not in self.closing_inputs:
+                            self.waiters[fixture].add(name)
+                else:
+                    ready[name] = dict(record, completed=True)
+            else:
+                ready[name] = record
+        for name in recheck:
+            if name not in self.pending:
+                continue
+            record, required = self.pending[name]
+            if not required.issubset(self.closed):
+                continue
+            closures = [self.closed[fixture] for fixture in required]
+            if not all(passed for _, passed in closures):
+                # The fixture made this result unusable, including for frozen selection.
+                del self.pending[name]
+                ready[name] = dict(record, failed=True)
+            elif all(closer in self.closing_inputs for closer, _ in closures):
+                del self.pending[name]
+                dependencies = list(record["deps"])
+                for closer in {closer for closer, _ in closures}:
+                    dependencies.extend(self.closing_inputs[closer])
+                # More than one identity on a path is ambiguous, so do not publish a pass.
+                by_file = {}
+                for dep in dependencies:
+                    key = dep["filename"]
+                    if key in by_file and by_file[key]["fsha"] != dep["fsha"]:
+                        break
+                    if key in by_file:
+                        dep = dict(
+                            dep,
+                            method_checksums=sorted(
+                                set(by_file[key]["method_checksums"])
+                                | set(dep["method_checksums"])
+                            ),
+                        )
+                    by_file[key] = dep
+                else:
+                    ready[name] = dict(
+                        record, completed=True, deps=list(by_file.values())
+                    )
+        return ready

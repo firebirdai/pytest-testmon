@@ -164,5 +164,7 @@ def git_primary_checkout(revision: str | None) -> bool:
     if not isinstance(event, dict) or event.get("after") != revision:
         return False
     repository = event.get("repository")
-    default_branch = repository.get("default_branch") if isinstance(repository, dict) else None
+    default_branch = (
+        repository.get("default_branch") if isinstance(repository, dict) else None
+    )
     return bool(default_branch and event.get("ref") == f"refs/heads/{default_branch}")

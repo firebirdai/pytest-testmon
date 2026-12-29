@@ -12,6 +12,7 @@ class SessionError(RuntimeError):
 
 class V2Session:
     def __init__(self, url: str, api_key: str, timeout: float):
+        self._url = url
         endpoint = urlsplit(url)
         if (
             endpoint.scheme not in {"http", "https"}
@@ -30,6 +31,9 @@ class V2Session:
         self._path = endpoint.path.rstrip("/") + "/v2/session"
         self._headers = {"content-type": "application/json", "x-api-key": api_key}
         self._sequence = 0
+
+    def separate_connection(self, timeout: float) -> "V2Session":
+        return V2Session(self._url, self._headers["x-api-key"], timeout)
 
     def close(self) -> None:
         self._connection.close()

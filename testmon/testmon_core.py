@@ -1,3 +1,4 @@
+from time import monotonic
 from pathlib import Path
 import hashlib
 import os
@@ -577,7 +578,7 @@ class TestmonCollector:
     coverage_stack: [Coverage] = []
 
     def __init__(
-        self, rootdir, testmon_labels=None, cov_plugin=None
+        self, rootdir, testmon_labels=None, cov_plugin=None, *, streaming=False
     ):  # TODO remove cov_plugin
         try:
             from testmon.testmon_core import (  # pylint: disable=import-outside-toplevel
@@ -602,6 +603,9 @@ class TestmonCollector:
         self.check_stack = []
         self.is_started = False
         self._interrupted_at = None
+        self.streaming = streaming
+        self.last_flush = monotonic()
+        self.current_context = ""
 
     def start_cov(self):
         if not self.cov._started:
@@ -673,6 +677,7 @@ class TestmonCollector:
 
         self.start_cov()
         self._test_name = test_name
+        self.current_context = test_name
         self.cov.switch_context(test_name)
         self.check_stack = TestmonCollector.coverage_stack.copy()
 
@@ -694,6 +699,7 @@ class TestmonCollector:
 
         if self.cov and (
             len(self.batched_test_names) >= TEST_BATCH_SIZE
+            or (self.streaming and monotonic() - self.last_flush >= 1)
             or self._next_test_name is None
             or self._interrupted_at
         ):
@@ -718,6 +724,7 @@ class TestmonCollector:
             self.cov.erase()
             self.cov.start()
             self.batched_test_names = set()
+            self.last_flush = monotonic()
             for name, covered in nodes_files_lines.items():
                 covered.update(self.file_inputs.get(name, {}))
             self.file_inputs.clear()
@@ -741,7 +748,11 @@ class TestmonCollector:
                     files_lines.setdefault(file, set()).add(lineno)
         nodes_files_lines.pop(dont_include, None)
         self.batched_test_names.discard(dont_include)
-        nodes_files_lines.pop("", None)
+        nodes_files_lines = {
+            name: covered
+            for name, covered in nodes_files_lines.items()
+            if name in self.batched_test_names
+        }
         for test_name in self.batched_test_names:
             if home_file(test_name) not in nodes_files_lines.setdefault(test_name, {}):
                 nodes_files_lines[test_name].setdefault(home_file(test_name), {1})
