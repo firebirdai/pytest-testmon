@@ -1,0 +1,105 @@
+"""The JSON-RPC session transport offered by Testmon's v2 API."""
+
+import http.client
+import json
+from collections.abc import Callable
+from contextlib import nullcontext
+from urllib.parse import urlsplit
+
+
+class SessionError(RuntimeError):
+    """A failed v2 session call. An explicit v2 run must report the failure."""
+
+
+class V2Session:
+    file_created = False
+
+    def use(self, capabilities):
+        """Keep the JSON-RPC transport when a store opens its execution."""
+
+    def __init__(self, url: str, api_key: str, timeout: float, *, timing=None):
+        self._url = url
+        self._timing = timing
+        endpoint = urlsplit(url)
+        if (
+            endpoint.scheme not in {"http", "https"}
+            or not endpoint.hostname
+            or endpoint.username is not None
+            or endpoint.query
+            or endpoint.fragment
+        ):
+            raise SessionError("Expected an HTTP(S) Testmon base URL")
+        factory = (
+            http.client.HTTPSConnection
+            if endpoint.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        self._connection = factory(endpoint.hostname, endpoint.port, timeout=timeout)
+        self._path = endpoint.path.rstrip("/") + "/v2/session"
+        self._headers = {"content-type": "application/json", "x-api-key": api_key}
+        self._sequence = 0
+
+    def separate_connection(self, timeout: float) -> "V2Session":
+        return V2Session(
+            self._url, self._headers["x-api-key"], timeout, timing=self._timing
+        )
+
+    def close(self) -> None:
+        self._connection.close()
+
+    def _exchange(self, method: str, body: bytes) -> bytes:
+        request = (
+            self._timing.rpc(method, self._headers)
+            if self._timing
+            else nullcontext(self._headers)
+        )
+        with request as headers:
+            self._connection.request("POST", self._path, body, headers)
+            with self._connection.getresponse() as response:
+                payload = response.read()
+                if response.status != 200:
+                    raise SessionError(
+                        f"Testmon v2 {method} returned HTTP {response.status}"
+                    )
+                return payload
+
+    def __getattr__(self, method: str) -> Callable[..., object]:
+        if method.startswith("_"):
+            raise AttributeError(method)
+
+        def call(*args: object) -> object:
+            self._sequence += 1
+            identifier = str(self._sequence)
+            body = json.dumps(
+                {"jsonrpc": "2.0", "id": identifier, "method": method, "params": args},
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode()
+            try:
+                try:
+                    payload = self._exchange(method, body)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    if method != "all_test_executions":
+                        raise
+                    # Collection can outlive the gateway's idle connection.
+                    self.close()
+                    payload = self._exchange(method, body)
+                decoded: object = json.loads(payload)
+            except (OSError, http.client.HTTPException, ValueError) as exc:
+                self.close()
+                raise SessionError(f"Testmon v2 {method} could not complete") from exc
+            if (
+                not isinstance(decoded, dict)
+                or decoded.get("jsonrpc") != "2.0"
+                or decoded.get("id") != identifier
+            ):
+                raise SessionError(f"Invalid Testmon v2 reply for {method}")
+            if "error" in decoded:
+                error = decoded["error"]
+                code = error.get("code") if isinstance(error, dict) else None
+                raise SessionError(f"Testmon v2 {method} failed with RPC code {code}")
+            if "result" not in decoded:
+                raise SessionError(f"Missing Testmon v2 result for {method}")
+            return decoded["result"]
+
+        return call

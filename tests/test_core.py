@@ -188,6 +188,27 @@ class TestMisc(object):
         assert git_current_branch() == None
         assert git_current_head() == None
 
+    @pytest.mark.parametrize("layout", ["detached", "packed branch", "linked worktree"])
+    def test_git_current_head_resolves_the_checked_out_commit(
+        self, testdir, git_repo, tmp_path, layout
+    ):
+        result = testdir.run("git", "rev-parse", "HEAD")
+        assert result.ret == 0
+        head = result.stdout.str().strip()
+        path = str(testdir.tmpdir)
+        if layout == "detached":
+            assert testdir.run("git", "checkout", "--detach", head).ret == 0
+        elif layout == "packed branch":
+            assert testdir.run("git", "checkout", "-b", "review/nested").ret == 0
+            assert testdir.run("git", "pack-refs", "--all").ret == 0
+        else:
+            path = tmp_path / "linked"
+            assert (
+                testdir.run("git", "worktree", "add", "--detach", str(path), head).ret
+                == 0
+            )
+        assert git_current_head(path) == head
+
 
 class TestTestmonRecursive:
     @pytest.fixture

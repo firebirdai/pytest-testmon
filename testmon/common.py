@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import re
@@ -50,6 +51,7 @@ class DepsNOutcomes(TypedDict):
     failed: Failed
     duration: Duration
     forced: bool = None
+    completed: bool = None
 
 
 TestExecutions = Dict[TestName, DepsNOutcomes]
@@ -164,6 +166,9 @@ def git_heads(path=None):
 
 
 def git_current_head(path=None):
+    if path is not None:
+        heads = git_heads(path)
+        return heads[0] if heads else None
     path = git_path(path)
     if not path:
         return None
@@ -178,3 +183,20 @@ def git_current_head(path=None):
     except FileNotFoundError:
         pass
     return None
+
+
+def git_primary_checkout(revision: str | None) -> bool:
+    event_path = os.environ.get("GITHUB_EVENT_PATH")
+    if not revision or not event_path or os.environ.get("GITHUB_EVENT_NAME") != "push":
+        return False
+    try:
+        event = json.loads(Path(event_path).read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(event, dict) or event.get("after") != revision:
+        return False
+    repository = event.get("repository")
+    default_branch = (
+        repository.get("default_branch") if isinstance(repository, dict) else None
+    )
+    return bool(default_branch and event.get("ref") == f"refs/heads/{default_branch}")

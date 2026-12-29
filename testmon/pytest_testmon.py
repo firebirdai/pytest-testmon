@@ -6,6 +6,7 @@ Main module of testmon pytest plugin.
 import time
 import xmlrpc.client
 import os
+from inspect import getsourcefile
 
 from collections import defaultdict
 from datetime import date, timedelta
@@ -20,6 +21,7 @@ from _pytest.terminal import TerminalReporter
 from testmon.configure import TmConf
 
 from testmon.testmon_core import (
+    FIXTURE_CONTEXT_PREFIX,
     TestmonCollector,
     eval_environment,
     TestmonData,
@@ -29,14 +31,33 @@ from testmon.testmon_core import (
     get_test_execution_class_name,
     get_test_execution_module_name,
     cached_relpath,
+    REMOTE_TIMEOUT,
     timeout_transport,
 )
 from testmon import codec, configure
+from testmon.file_inputs import (
+    FILE_INPUT_PREFIX,
+    active_files,
+    collect_import_inputs,
+    file_identity,
+    record_input,
+)
+from testmon.live_results import CompletedObservations, LiveResults
+from testmon.proof_events import SharedFixtureReports
+from testmon.runtime_inputs import OPAQUE, enable_runtime_audit, test_requires_execution
+from testmon.stores import with_plain_dependencies
+from testmon.v2_session import V2Session
 from testmon.common import get_logger, get_system_packages
 
 SURVEY_NOTIFICATION_INTERVAL = timedelta(days=28)
+HOSTED_URL = "https://api1.testmon.net/"
 
 logger = get_logger(__name__)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(early_config):
+    early_config.testmon_start_ns = time.time_ns()
 
 
 def pytest_addoption(parser):
@@ -125,6 +146,12 @@ def pytest_addoption(parser):
     )
 
     group.addoption(
+        "--tmnet-transport",
+        choices=("v2",),
+        help="Explicitly select the v2 session transport used by --tmnet.",
+    )
+
+    group.addoption(
         "--tmnet-mirror",
         action="store_true",
         dest="tmnet_mirror",
@@ -174,11 +201,12 @@ def resolve_api_key(ini_key, inipath, environ):
     return env_key or ini_key
 
 
-def init_testmon_data(config: Config):
+def init_testmon_data(config: Config, timing=None):
     if get_running_as(config) == "worker":
         # The controller decides what to run and saves the results (TestmonXdistSync);
         # a worker has no storage, so all workers collect the same tests.
         config.testmon_data = None
+        config.testmon_v2_session = None
         return
 
     environment = config.getoption("environment_expression") or eval_environment(
@@ -189,6 +217,10 @@ def init_testmon_data(config: Config):
     system_packages = get_system_packages(ignore=ignore_dependencies)
 
     url = config.getini("tmnet_url")
+    configured_url = url
+    transport = config.getoption("tmnet_transport")
+    if transport == "v2" and not config.testmon_config.tmnet:
+        raise pytest.UsageError("--tmnet-transport=v2 requires --tmnet")
     rpc_proxy = None
     connect = None
 
@@ -196,7 +228,7 @@ def init_testmon_data(config: Config):
         rpc_proxy = getattr(config, "tmnet", None)
 
         if not url:
-            url = "https://api1.testmon.net/"
+            url = HOSTED_URL
         if not rpc_proxy:
             tmnet_api_key = resolve_api_key(
                 config.getini("tmnet_api_key"), config.inipath, os.environ
@@ -208,24 +240,31 @@ def init_testmon_data(config: Config):
                     "Please set it in pytest.ini, pyproject.toml, or as an environment variable. "
                 )
 
-            headers = [("x-api-key", tmnet_api_key.strip())]
-            rpc_proxy = xmlrpc.client.ServerProxy(
-                url,
-                allow_none=True,
-                transport=timeout_transport(url, headers=headers),
-            )
-
-            def connect(path, timeout):
-                """One more connection to the server, for a path of protocol 2: "q"
-                answers the question, "w" takes the facts."""
-                return xmlrpc.client.ServerProxy(
-                    url.rstrip("/") + "/" + path,
+            if transport == "v2" or (
+                configured_url and configured_url.rstrip("/") != HOSTED_URL.rstrip("/")
+            ):
+                rpc_proxy = V2Session(url, tmnet_api_key, REMOTE_TIMEOUT, timing=timing)
+            else:
+                headers = [("x-api-key", tmnet_api_key.strip())]
+                rpc_proxy = xmlrpc.client.ServerProxy(
+                    url,
                     allow_none=True,
-                    transport=timeout_transport(
-                        url, headers=headers, timeout=timeout, gzip_requests=True
-                    ),
+                    transport=timeout_transport(url, headers=headers),
                 )
 
+                def connect(path, timeout):
+                    """One more connection to the server, for a path of protocol 2: "q"
+                    answers the question, "w" takes the facts."""
+                    return xmlrpc.client.ServerProxy(
+                        url.rstrip("/") + "/" + path,
+                        allow_none=True,
+                        transport=timeout_transport(
+                            url, headers=headers, timeout=timeout, gzip_requests=True
+                        ),
+                    )
+
+    if timing:
+        timing.phase("testmon.initialize")
     testmon_data: TestmonData = TestmonData.for_local_run(
         rootdir=str(config.rootpath),
         database=rpc_proxy,
@@ -235,8 +274,13 @@ def init_testmon_data(config: Config):
         connect=connect,
         url=url if rpc_proxy else None,
     )
+    if timing:
+        timing.phase("testmon.select")
     testmon_data.determine_stable(explicit_files(config))
+    if timing:
+        timing.selected(testmon_data)
     config.testmon_data = testmon_data
+    config.testmon_v2_session = rpc_proxy if isinstance(rpc_proxy, V2Session) else None
 
 
 def explicit_files(config):
@@ -259,6 +303,39 @@ def get_running_as(config):
     return "controller"
 
 
+def collection_contains_all_file_tests(config: Config) -> bool:
+    """Check whether collected files were allowed to report all their tests."""
+    return not any("::" in arg for arg in config.args)
+
+
+def can_prune_observations(config: Config) -> bool:
+    """Only a complete collection can tell us that an absent test was removed."""
+    filters = (
+        "keyword",
+        "markexpr",
+        "lf",
+        "deselect",
+        "ignore",
+        "ignore_glob",
+        "pyargs",
+    )
+    if not collection_contains_all_file_tests(config) or any(
+        config.getoption(option, default=None) for option in filters
+    ):
+        return False
+
+    invocation = config.invocation_params.dir
+    collected_paths = [(invocation / arg).resolve() for arg in config.args]
+    test_paths = config.getini("testpaths") or ["."]
+    return all(
+        any(
+            (config.rootpath / root).resolve().is_relative_to(path)
+            for path in collected_paths
+        )
+        for root in test_paths
+    )
+
+
 def register_plugins(config, should_select, should_collect, cov_plugin):
     if should_select or should_collect:
         config.pluginmanager.register(
@@ -270,6 +347,34 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
             "TestmonSelect",
         )
 
+    running_as = get_running_as(config)
+    live_worker = getattr(config, "workerinput", {}).get("testmon_live_results", False)
+    live_controller = (
+        should_select
+        and should_collect
+        and running_as == "controller"
+        and config.option.dist == "loadfile"
+        and config.testmon_v2_session is not None
+        and not config.option.collectonly
+        and not config.pluginmanager.hasplugin("testmon.sharded_collection")
+        and not os.environ.get("TESTMON_V2_PROOF_MANIFEST")
+        and not os.environ.get("TESTMON_V2_PROOF_REPAIR")
+    )
+    if live_worker:
+        config.add_cleanup(enable_runtime_audit())
+        config.pluginmanager.register(SharedFixtureReports())
+    if live_controller:
+        selector = config.pluginmanager.get_plugin("TestmonSelect")
+        config.pluginmanager.register(
+            LiveResults(
+                config.testmon_v2_session,
+                config.testmon_data.exec_id,
+                config.rootpath,
+                selector.reuse_veto,
+            ),
+            "testmon-v2-live-results",
+        )
+
     if should_collect:
         config.pluginmanager.register(
             TestmonCollect(
@@ -277,6 +382,7 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
                     str(config.rootpath),
                     testmon_labels=testmon_options(config),
                     cov_plugin=cov_plugin,
+                    streaming=live_worker,
                     # A worker doesn't compute fingerprints, so it has no parse to share.
                     source_tree=(
                         None
@@ -285,12 +391,21 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
                     ),
                 ),
                 config.testmon_data,
-                running_as=get_running_as(config),
+                running_as=running_as,
+                live_worker=live_worker,
+                completed=CompletedObservations(selector.restored)
+                if live_controller
+                else None,
             ),
             "TestmonCollect",
         )
     if (should_select or should_collect) and config.pluginmanager.hasplugin("xdist"):
-        config.pluginmanager.register(TestmonXdistSync(sync=should_collect))
+        sharded = config.pluginmanager.hasplugin(
+            "testmon.sharded_collection"
+        ) and not os.environ.get("TESTMON_V2_PROOF_REPAIR")
+        config.pluginmanager.register(
+            TestmonXdistSync(sync=should_collect and not sharded)
+        )
 
 
 def pytest_configure(config):
@@ -317,7 +432,17 @@ def pytest_configure(config):
         ) or config.pluginmanager.has_plugin("TestmonCollect"):
             pytest.exit("You cannot use two instances of testmon plugin.")
         try:
-            init_testmon_data(config)
+            timing = None
+            if get_running_as(config) != "worker" and (
+                os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+                or os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+            ):
+                from testmon.startup import start_tracing
+
+                timing = start_tracing(
+                    config, getattr(config, "testmon_start_ns", None)
+                )
+            init_testmon_data(config, timing)
             register_plugins(config, tm_conf.select, tm_conf.collect, cov_plugin)
         except TestmonException as error:
             pytest.exit(str(error))
@@ -409,11 +534,22 @@ class PhaseResult(NamedTuple):
 
 class TestmonCollect:
     def __init__(
-        self, testmon, testmon_data: TestmonData, running_as="single", cov_plugin=None
+        self,
+        testmon,
+        testmon_data: TestmonData,
+        running_as="single",
+        cov_plugin=None,
+        live_worker=False,
+        completed=None,
     ):
         self.testmon_data: TestmonData = testmon_data
         self.testmon: TestmonCollector = testmon
         self._running_as = running_as
+        self.live_worker = live_worker
+        self.completed = completed
+        self.collection_inputs: dict[object, dict[str, str | None]] = {}
+        self.shared_fixture_inputs: dict[object, dict[str, str | None]] = {}
+        self.shared_fixture_coverage: dict[object, dict[str, set[int]]] = {}
 
         self.pending_phases = defaultdict(dict)
         self.raw_test_names = []
@@ -422,7 +558,18 @@ class TestmonCollect:
 
     @pytest.hookimpl(trylast=True, hookwrapper=True)
     def pytest_make_collect_report(self, collector):  # pylint: disable=unused-argument
-        outcome = yield
+        observed: dict[str, str | None] = {}
+        token = active_files.set((self.testmon.input_root, observed))
+        import_token = collect_import_inputs.set(
+            self.testmon.import_inputs if self.live_worker else None
+        )
+        try:
+            outcome = yield
+        finally:
+            collect_import_inputs.reset(import_token)
+            active_files.reset(token)
+        if observed:
+            self.collection_inputs[collector] = observed
         self.raw_test_names.extend(found_tests(outcome))
 
     @pytest.hookimpl(tryfirst=True)
@@ -436,7 +583,8 @@ class TestmonCollect:
             # test or a class keeps pytest from collecting the rest of the file.
             config.testmon_data.sync_db_fs_tests(
                 retain=set(self.raw_test_names),
-                complete=not any("::" in arg for arg in config.args),
+                complete=collection_contains_all_file_tests(config),
+                whole_project=can_prune_observations(config),
             )
 
     @pytest.hookimpl(hookwrapper=True)
@@ -446,14 +594,126 @@ class TestmonCollect:
             nextitem.nodeid if nextitem else None,
             own_line(item, str(item.config.rootpath)),
         )
-        result = yield
-        if result.excinfo and issubclass(result.excinfo[0], BaseException):
-            self.testmon.discard_current()
+        observed = self.testmon.file_inputs.setdefault(item.nodeid, {})
+        if self.live_worker:
+            root = self.testmon.input_root
+            if test_requires_execution(root, home_file(item.nodeid)):
+                record_input(observed, OPAQUE, None)
+            paths = [item.config.inipath] if item.config.inipath else []
+            for directory in item.path.parents:
+                if not directory.is_relative_to(root):
+                    break
+                paths.append(directory / "conftest.py")
+            for path in paths:
+                if path.is_relative_to(root):
+                    name = FILE_INPUT_PREFIX + path.relative_to(root).as_posix()
+                    record_input(observed, name, file_identity(root, name))
+        if self.collection_inputs:
+            for collector in item.listchain():
+                for name, identity in self.collection_inputs.get(collector, {}).items():
+                    record_input(observed, name, identity)
+        token = active_files.set((self.testmon.input_root, observed))
+        try:
+            result = yield
+            if result.excinfo and issubclass(result.excinfo[0], BaseException):
+                self.testmon.discard_current()
+        finally:
+            active_files.reset(token)
+
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_fixture_setup(self, fixturedef, request):
+        scope = active_files.get()
+        if scope is None or request.scope == "function":
+            yield
+            return
+        root, enclosing = scope
+        observed: dict[str, str | None] = {}
+        covered: dict[str, set[int]] = {}
+        token = active_files.set((root, observed))
+        coverage = self.testmon.cov if self.live_worker else None
+        fixture_context = f"{FIXTURE_CONTEXT_PREFIX}{id(fixturedef)}"
+        previous_context = self.testmon.current_context
+        if coverage:
+            self.testmon.current_context = fixture_context
+            coverage.switch_context(fixture_context)
+        try:
+            yield
+        finally:
+            if coverage:
+                coverage.switch_context(previous_context)
+                self.testmon.current_context = previous_context
+                data = coverage.get_data()
+                data.set_query_context(fixture_context)
+                try:
+                    for path in data.measured_files():
+                        source_path = Path(path)
+                        lines = data.lines(path)
+                        if lines and source_path.is_relative_to(root):
+                            filename = source_path.relative_to(root).as_posix()
+                            covered[filename] = set(lines)
+                            name = FILE_INPUT_PREFIX + filename
+                            record_input(observed, name, file_identity(root, name))
+                finally:
+                    data.set_query_contexts(None)
+                source = getsourcefile(fixturedef.func)
+                if source and Path(source).is_relative_to(root):
+                    name = FILE_INPUT_PREFIX + Path(source).relative_to(root).as_posix()
+                    record_input(observed, name, file_identity(root, name))
+            active_files.reset(token)
+            resolved = request._fixture_defs
+            # A fixture with request can resolve dependencies dynamically.
+            dependencies = (
+                resolved if "request" in fixturedef.argnames else fixturedef.argnames
+            )
+            for dependency in dependencies:
+                fixture = resolved.get(dependency)
+                for name, identity in self.shared_fixture_inputs.get(
+                    fixture, {}
+                ).items():
+                    record_input(observed, name, identity)
+                for filename, lines in self.shared_fixture_coverage.get(
+                    fixture, {}
+                ).items():
+                    covered.setdefault(filename, set()).update(lines)
+            if covered:
+                self.shared_fixture_coverage[fixturedef] = covered
+                # A fixture that skips before returning may never reach _fixture_defs.
+                if previous_context and not previous_context.startswith(
+                    FIXTURE_CONTEXT_PREFIX
+                ):
+                    self.testmon.add_fixture_coverage(previous_context, covered)
+            if observed:
+                self.shared_fixture_inputs[fixturedef] = observed
+                for name, identity in observed.items():
+                    record_input(enclosing, name, identity)
+
+    def pytest_fixture_post_finalizer(self, fixturedef):
+        self.shared_fixture_inputs.pop(fixturedef, None)
+        self.shared_fixture_coverage.pop(fixturedef, None)
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(self, item, call):  # pylint: disable=unused-argument
         result = yield
-
+        if call.when != "teardown" and (
+            self.shared_fixture_inputs or self.shared_fixture_coverage
+        ):
+            request = getattr(item, "_request", None)
+            resolved = getattr(request, "_fixture_defs", {})
+            observed = self.testmon.file_inputs.setdefault(item.nodeid, {})
+            for fixturedef in resolved.values():
+                for name, identity in self.shared_fixture_inputs.get(
+                    fixturedef, {}
+                ).items():
+                    record_input(observed, name, identity)
+                fixture_coverage = self.shared_fixture_coverage.get(fixturedef)
+                if fixture_coverage:
+                    self.testmon.add_fixture_coverage(item.nodeid, fixture_coverage)
+        if (
+            call.when == "setup"
+            and result.get_result().skipped
+            and item.nodeid in self.testmon.fixture_coverage
+        ):
+            self.testmon.skipped_fixture_setups.add(item.nodeid)
         if call.when == "teardown":
             report = result.get_result()
             report.nodes_files_lines = self.testmon.get_batch_coverage_data()
@@ -472,6 +732,8 @@ class TestmonCollect:
         worker = getattr(report, "worker_id", None)
         phases = self.pending_phases[worker].setdefault(report.nodeid, {})
         phases[report.when] = PhaseResult(report.outcome, report.duration)
+        if self.completed is not None:
+            self.completed.record(report)
         if report.when == "teardown" and hasattr(report, "nodes_files_lines"):
             # Pytest's terminal statistics may retain the report until exit.
             # These fields belong to testmon and have already crossed the wire.
@@ -486,7 +748,13 @@ class TestmonCollect:
         executions, dependency_sets = self.testmon_data.get_tests_fingerprints(
             nodes, pending, imports, index
         )
-        self.testmon_data.save_test_execution_file_fps(executions, dependency_sets)
+        if self.completed is not None:
+            executions = self.completed.accept(
+                with_plain_dependencies(executions, dependency_sets)
+            )
+            dependency_sets = {}
+        if executions:
+            self.testmon_data.save_test_execution_file_fps(executions, dependency_sets)
         for node in nodes:
             pending.pop(node, None)
 
@@ -530,6 +798,7 @@ class TestmonXdistSync:
             select: TestmonSelect = node.config.pluginmanager.get_plugin(
                 "TestmonSelect"
             )
+            select.preserve_managed_proof_tests()
             self._selection = {
                 "deselected_files": list(select.deselected_files),
                 "unlisted_files": list(select.unlisted_files),
@@ -558,7 +827,8 @@ class TestmonXdistSync:
         if collected is not None and self.sync:
             node.config.testmon_data.sync_db_fs_tests(
                 retain=collected,
-                complete=not any("::" in arg for arg in node.config.args),
+                complete=collection_contains_all_file_tests(node.config),
+                whole_project=can_prune_observations(node.config),
             )
 
 
@@ -604,6 +874,7 @@ class TestmonSelect:  # pylint: disable=too-many-instance-attributes
         self._interrupted = False
         self._avg_durations = None
         self._deselected = 0
+        self._proof_tests_preserved = selection is not None
         # {test file: node ids} as the collectors find them, before anything is taken away.
         self.collected = {}
         self.report_collected = bool(
@@ -638,6 +909,41 @@ class TestmonSelect:  # pylint: disable=too-many-instance-attributes
         )
         self.to_run = set(testmon_data.plan.tests) if testmon_data.plan else set()
         self.checked_files = dict(testmon_data.checked_files)
+        self.original_deselected_files = frozenset(self.deselected_files)
+        self.original_deselected_tests = frozenset(self.deselected_tests)
+
+    def restored(self, nodeid: str) -> bool:
+        """A scheduled case restored after our original selection must execute."""
+        return (
+            nodeid in self.original_deselected_tests
+            or home_file(nodeid) in self.original_deselected_files
+        )
+
+    def reuse_veto(self, nodeid: str) -> bool:
+        return self.restored(nodeid) or nodeid in self.testmon_data.failed_test_names
+
+    def preserve_managed_proof_tests(self):
+        if self._proof_tests_preserved:
+            return
+        self._proof_tests_preserved = True
+        proofs = self.config.pluginmanager.get_plugin("testmon-v2-proof-events")
+        if proofs is None or not proofs.manifests:
+            return
+        managed = proofs.manifests.keys()
+        file_recipes = proofs.managed_files
+        files = {home_file(name) for name in managed} | file_recipes
+        self.deselected_files.difference_update(files)
+        self.unlisted_files.difference_update(files)
+        self.deselected_tests = {
+            name
+            for name in self.deselected_tests
+            if name not in managed and home_file(name) not in file_recipes
+        }
+        for path in files:
+            self.checked_files.pop(path, None)
+
+    def pytest_sessionstart(self):
+        self.preserve_managed_proof_tests()
 
     @property
     def avg_durations(self):

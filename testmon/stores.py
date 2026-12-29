@@ -369,6 +369,13 @@ class CallsStore:  # pylint: disable=too-many-instance-attributes
         self.database.close()
 
 
+class SessionCallsStore(CallsStore):
+    """Keep collection records out of the Firebird v2 observation history."""
+
+    def _collections(self, files):
+        return {}
+
+
 def take_fshas_of_what_was_read(source_tree, files_fshas, filenames):
     """Update files_fshas for the files that changed since git was asked; True if any."""
     changed = False

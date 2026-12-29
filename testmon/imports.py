@@ -199,6 +199,23 @@ class ImportGraph:
                 result[test_name] = sorted(imported)
         return result
 
+    def import_input_sources(self, filename, observed_modules, known_sources):
+        """Imported modules whose initialization read inputs recorded during collection."""
+        pending = [filename]
+        seen = {filename}
+        sources = set()
+        while pending:
+            module = pending.pop()
+            if module in known_sources:
+                sources.update(known_sources[module])
+                continue
+            if module in observed_modules:
+                sources.add(module)
+            imported = self.dependencies(module) - seen
+            seen.update(imported)
+            pending.extend(imported)
+        return sources
+
 
 class NameGraph:
     """The blocks that a block leads to by the names it reads.

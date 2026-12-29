@@ -2,13 +2,14 @@
 
 import importlib.util
 import socket
-from xmlrpc.client import ProtocolError, ServerProxy
+from contextlib import closing
+from xmlrpc.client import ProtocolError
 
 import pytest
 
-from testmon import testmon_core
 from testmon.db import DB
 from testmon.testmon_core import get_data_file_path
+from testmon.v2_session import SessionError, V2Session
 
 pytest_plugins = ("pytester",)
 
@@ -94,21 +95,22 @@ def test_failure_while_saving_does_not_stop_the_run(run, call, pytester, caplog)
     assert not (pytester.path / get_data_file_path()).exists()
 
 
-def test_silent_server_times_out(monkeypatch):
-    monkeypatch.setattr(testmon_core, "REMOTE_TIMEOUT", 0.2)
+def test_silent_server_times_out():
     with socket.socket() as silent:  # accepts the connection, never answers
         silent.bind(("127.0.0.1", 0))
         silent.listen()
         url = f"http://127.0.0.1:{silent.getsockname()[1]}/"
-        transport = testmon_core.timeout_transport(url, headers=[("x-api-key", "k")])
-        proxy = ServerProxy(url, transport=transport)
-
-        with pytest.raises(testmon_core.REMOTE_ERRORS), proxy:
-            proxy.initiate_execution()
+        with closing(V2Session(url, "k", timeout=0.2)) as client:
+            with pytest.raises(
+                SessionError, match="initiate_execution could not complete"
+            ):
+                client.initiate_execution()
 
         connection, _ = silent.accept()
         with connection:
-            assert b"x-api-key: k" in connection.recv(1000)
+            request = connection.recv(1000)
+            assert b"POST /v2/session " in request
+            assert b"x-api-key: k" in request.lower()
 
 
 @pytest.mark.parametrize("run", RUNS, indirect=True)

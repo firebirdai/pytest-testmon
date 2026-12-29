@@ -12,6 +12,9 @@ from base64 import b64encode
 from contextlib import contextmanager
 from functools import lru_cache
 from collections import defaultdict
+from pathlib import Path
+from time import monotonic
+from typing import NamedTuple
 import xmlrpc.client
 from urllib.parse import unquote, urlsplit
 from xmlrpc.client import ServerProxy
@@ -33,6 +36,7 @@ from testmon.common import (
     FINGERPRINT_POLICY_SEPARATOR,
     git_current_head,
     git_heads,
+    git_primary_checkout,
 )
 
 from testmon.process_code import (
@@ -41,6 +45,15 @@ from testmon.process_code import (
     Module,
 )
 from testmon.imports import ImportGraph, NameGraph
+from testmon.file_inputs import (
+    FileInputs,
+    input_checksums,
+    input_identity,
+    is_explicit_input,
+    record_input,
+)
+from testmon.runtime_inputs import OPAQUE
+from testmon.v2_session import V2Session
 
 from testmon.common import DepsNOutcomes, FileFp, TestExecutions
 from testmon.codec import FAILED, RUN_ALL, SKIP
@@ -50,6 +63,7 @@ from testmon.stores import (  # pylint: disable=unused-import
     NotSupported,
     Question,
     RemoteStore,
+    SessionCallsStore,
     collect_mhashes,  # noqa: F401 (these three: imported from here by tests and tools)
     home_file,
     is_python_file,  # noqa: F401
@@ -61,6 +75,7 @@ from testmon.stores import (  # pylint: disable=unused-import
 FINGERPRINT_VERSION = 2
 
 TEST_BATCH_SIZE = 250
+FIXTURE_CONTEXT_PREFIX = "@testmon-fixture:"
 
 CHECKUMS_ARRAY_TYPE = "I"
 DB_FILENAME = ".testmondata"
@@ -96,6 +111,11 @@ class TestmonException(Exception):
     pass
 
 
+class FileInput(NamedTuple):
+    fs_fsha: str
+    method_checksums: list[int]
+
+
 class SourceTree:
     """
     - reads files from file_system and caches them in memory
@@ -112,6 +132,10 @@ class SourceTree:
         self.cache: dict = {}
 
     def get_file(self, filename):
+        if is_explicit_input(filename):
+            identity = input_identity(Path(self.rootdir).resolve(), filename)
+            checksums = input_checksums(filename, identity)
+            return FileInput(identity, checksums) if identity and checksums else None
         if filename not in self.cache:
             code, fsha = get_source_sha(directory=self.rootdir, filename=filename)
             if fsha:
@@ -316,7 +340,9 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
         self.rootdir = rootdir
         self.source_tree = SourceTree(rootdir=self.rootdir)
 
-        if database:
+        if isinstance(database, V2Session):
+            self.db = database
+        elif database:
             self.db = RemoteDB(database)  # pylint: disable=invalid-name
         else:
             self.db = db.DB(
@@ -402,7 +428,11 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
 
         self._environment = (self.environment, python_version, system_packages)
         # Only testmon.net uses the commits, so only then `git` is asked for them.
-        heads = git_heads(self.rootdir) if isinstance(self.db, RemoteDB) else []
+        heads = (
+            git_heads(self.rootdir)
+            if isinstance(self.db, (RemoteDB, V2Session))
+            else []
+        )
         self._metadata = {
             "tm_client_version": TM_CLIENT_VERSION,
             "git_head_sha": heads[0] if heads else git_current_head(),
@@ -410,6 +440,11 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
             "git_heads": heads,
             "ci": os.environ.get("CI"),
         }
+        if isinstance(self.db, V2Session):
+            self._metadata["git_parent_shas"] = heads[1:]
+            self._metadata["git_primary"] = git_primary_checkout(
+                self._metadata["git_head_sha"]
+            )
         self._connect, self._url = connect, url
         try:
             self._open_stores(mirror)
@@ -441,9 +476,12 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
             if mirror:
                 self.receivers.append(self._local_store())
         else:
-            self.store = CallsStore(self.db, self.rootdir, self.source_tree)
+            store = SessionCallsStore if isinstance(self.db, V2Session) else CallsStore
+            self.store = store(self.db, self.rootdir, self.source_tree)
             self.receivers = [self.store]
             self._opened_store(self.store)
+            if mirror and isinstance(self.db, V2Session):
+                self.receivers.append(self._local_store())
 
     def _local_store(self):
         local = CallsStore(db.DB(self._data_file()), self.rootdir, self.source_tree)
@@ -573,7 +611,19 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
         for context in nodes_files_lines:
             checksums = {}  # filename: checksums of the blocks the test depends on
             executed = []
+            explicit = []
             for filename, covered in nodes_files_lines[context].items():
+                if is_explicit_input(filename):
+                    explicit.append(
+                        {
+                            "filename": filename,
+                            "mtime": None,
+                            "fsha": covered,
+                            "method_checksums": input_checksums(filename, covered)
+                            or [-1],
+                        }
+                    )
+                    continue
                 if os.path.exists(os.path.join(self.rootdir, filename)):
                     module = self.source_tree.get_file(filename)
                     executed.append(filename)
@@ -585,8 +635,11 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
                     self._depend(checksums, filename, module.around)
             deps_n_outcomes: DepsNOutcomes = {
                 "deps": [
-                    self._record(filename, checksums.pop(filename))
-                    for filename in executed
+                    *(
+                        self._record(filename, checksums.pop(filename))
+                        for filename in executed
+                    ),
+                    *explicit,
                 ]
             }
             if checksums:
@@ -635,11 +688,12 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
             sets_by_key[key] = (digest, records)
         return sets_by_key[key][0]
 
-    def sync_db_fs_tests(self, retain, complete=True):
+    def sync_db_fs_tests(self, retain, complete=True, whole_project=True):
         """After collection: tell the stores which tests the collected files have.
 
         retain: the tests that were collected. Without `complete` they may not be all the
         tests of their files (pytest was asked for some of them): then no test is forgotten.
+        Without `whole_project`, files outside the collection are left alone.
 
         A known test that is not there any more is forgotten with the list of its file.
         Where the tests are known by name (.testmondata), so are the tests of a file that
@@ -655,7 +709,7 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
         collected = {
             file: (sorted(test_names), complete) for file, test_names in files.items()
         }
-        if complete and self.plan and self.plan.stable is not None:
+        if complete and whole_project and self.plan and self.plan.stable is not None:
             # Only a store with named results forgets tests from uncollected files.
             stable = {}
             for test_name in self.stable_test_names:
@@ -908,6 +962,7 @@ class TestmonCollector:
         testmon_labels=None,
         cov_plugin=None,
         source_tree=None,
+        streaming=False,
     ):  # TODO remove cov_plugin
         try:
             from testmon.testmon_core import (  # pylint: disable=import-outside-toplevel
@@ -921,6 +976,14 @@ class TestmonCollector:
             testmon_labels = {"singleprocess"}
         self.rootdir = rootdir
         self.import_graph = ImportGraph(rootdir, source_tree)
+        self.input_root = Path(rootdir).resolve()
+        self.file_inputs: dict[str, FileInputs] = {}
+        self.import_inputs: dict[str, FileInputs] = {}
+        self.fixture_coverage: dict[str, dict[str, set[int]]] = {}
+        self.skipped_fixture_setups: set[str] = set()
+        self.streaming = streaming
+        self.last_flush = monotonic()
+        self.current_context = ""
         self.testmon_labels = testmon_labels
         self.cov: Coverage = None
         self.sub_cov_file = None
@@ -1034,6 +1097,7 @@ class TestmonCollector:
 
         self.start_cov()
         self._test_name = test_name
+        self.current_context = test_name
         self.cov.switch_context(test_name)
         self.check_stack = TestmonCollector.coverage_stack.copy()
 
@@ -1055,6 +1119,7 @@ class TestmonCollector:
 
         if self.cov and (
             len(self.batched_test_names) >= TEST_BATCH_SIZE
+            or (self.streaming and monotonic() - self.last_flush >= 1)
             or self._next_test_name is None
             or self._interrupted_at
         ):
@@ -1068,10 +1133,41 @@ class TestmonCollector:
             self.cov.erase()
             self.cov.start()
             self.batched_test_names = set()
+            self.last_flush = monotonic()
+            for name, covered in nodes_files_lines.items():
+                for filename, lines in self.fixture_coverage.get(name, {}).items():
+                    covered.setdefault(filename, set()).update(lines)
+                covered.update(self.file_inputs.get(name, {}))
+            self.fixture_coverage.clear()
+            self.skipped_fixture_setups.clear()
+            self.file_inputs.clear()
         return nodes_files_lines
 
+    def add_fixture_coverage(self, nodeid: str, fixture_coverage: dict[str, set[int]]):
+        covered = self.fixture_coverage.setdefault(nodeid, {})
+        for filename, lines in fixture_coverage.items():
+            covered.setdefault(filename, set()).update(lines)
+
     def nodes_imports(self, nodes_files_lines):
-        return self.import_graph.nodes_imports(nodes_files_lines)
+        imports = self.import_graph.nodes_imports(nodes_files_lines)
+        if self.import_inputs:
+            sources_by_module: dict[str, set[str]] = {}
+            for covered in nodes_files_lines.values():
+                sources = set()
+                for module in covered:
+                    if is_explicit_input(module):
+                        continue
+                    if module not in sources_by_module:
+                        sources_by_module[module] = (
+                            self.import_graph.import_input_sources(
+                                module, self.import_inputs, sources_by_module
+                            )
+                        )
+                    sources.update(sources_by_module[module])
+                for source in sources:
+                    for filename, identity in self.import_inputs[source].items():
+                        record_input(covered, filename, identity)
+        return imports
 
     def module_index(self, nodes_files_lines):
         """The project modules this process imported, for the names the tests of a
@@ -1123,15 +1219,22 @@ class TestmonCollector:
             contexts_by_lineno = cov_data.contexts_by_lineno(file)
 
             for lineno, contexts in contexts_by_lineno.items():
+                files_lines.setdefault(file, set()).add(lineno)
                 for context in contexts:
-                    nodes_files_lines.setdefault(context, {}).setdefault(
-                        relfilename, set()
-                    ).add(lineno)
-                    files_lines.setdefault(file, set()).add(lineno)
+                    if not context.startswith(FIXTURE_CONTEXT_PREFIX):
+                        nodes_files_lines.setdefault(context, {}).setdefault(
+                            relfilename, set()
+                        ).add(lineno)
         nodes_files_lines.pop(dont_include, None)
         self.batched_test_names.discard(dont_include)
         nodes_files_lines.pop("", None)
         for test_name in self.batched_test_names:
+            if (
+                self.streaming
+                and test_name not in nodes_files_lines
+                and test_name not in self.skipped_fixture_setups
+            ):
+                self.file_inputs.setdefault(test_name, {})[OPAQUE] = None
             if home_file(test_name) not in nodes_files_lines.setdefault(test_name, {}):
                 nodes_files_lines[test_name].setdefault(home_file(test_name), {1})
             own = self._own_lines.pop(test_name, None)
