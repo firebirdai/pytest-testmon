@@ -242,6 +242,8 @@ def is_tracked_git_io(event: str, args: tuple[object, ...]) -> bool:
         return False
     command, cwd = query
     if event == "subprocess.Popen":
+        if os.name == "nt":
+            return args == (None, subprocess.list2cmdline(command), cwd, None)
         return args == ("git", list(command), cwd, None)
     if event != "open" or not isinstance(args[0], int):
         return False
