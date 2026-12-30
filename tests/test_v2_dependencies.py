@@ -253,20 +253,34 @@ def test_worker_releases_sent_coverage_even_if_pytest_keeps_the_report(
         @pytest.hookimpl(hookwrapper=True, tryfirst=True)
         def pytest_runtest_logreport(report):
             yield
-            if report.when == "teardown" and getattr(report, "nodes_files_lines", None):
+            if report.when in ("setup", "call", "teardown"):
                 retained.append(report)
 
         def pytest_sessionfinish(session):
-            if hasattr(session.config, "workerinput") and retained:
-                fields = ("nodes_files_lines", "nodes_imports", "module_index", "testmon_teardowns")
+            if retained:
+                fields = ("nodes_files_lines", "nodes_imports", "module_index", "testmon_teardowns",
+                          "testmon_required_fixtures", "testmon_closed_fixtures")
                 pending = [key for report in retained for key in fields if getattr(report, key, None)]
-                Path("retained.txt").write_text(",".join(pending))
+                owner = "worker" if hasattr(session.config, "workerinput") else "controller"
+                Path(owner + ".txt").write_text(",".join(pending))
         """)
-    pytester.makepyfile(test_a="def test_value(): pass")
+    pytester.makepyfile(
+        test_a="""
+        import pytest
+
+        @pytest.fixture(scope="session")
+        def value():
+            return 42
+
+        def test_value(value):
+            assert value == 42
+    """
+    )
     run, calls = v2_run
     result = run()
     result.assert_outcomes(passed=1)
-    assert (pytester.path / "retained.txt").read_text() == ""
+    for owner in ("worker", "controller"):
+        assert (pytester.path / f"{owner}.txt").read_text() == ""
     assert any(
         record.get("completed")
         for call in calls

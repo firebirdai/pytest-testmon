@@ -262,3 +262,23 @@ def test_upload_splits_large_wire_bodies_without_replaying_or_splitting_cases():
         )
         received.extend(batch.items())
     assert received == list(reports.items())
+
+
+def test_first_upload_is_acknowledged_before_reading_the_tail():
+    acknowledged = []
+
+    def reply(payload):
+        acknowledged.extend(payload["params"][0])
+        return {"jsonrpc": "2.0", "id": payload["id"], "result": None}
+
+    class Results(dict):
+        def items(self):
+            for index, item in enumerate(super().items()):
+                if index == 3:
+                    assert acknowledged
+                yield item
+
+    reports = Results({str(i): {"deps": ["a" * 2_100_000]} for i in range(4)})
+    with session_server(200, reply) as (client, _):
+        client.insert_test_file_fps(reports, 3)
+    assert acknowledged == list(reports)

@@ -2,8 +2,9 @@
 
 import http.client
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import nullcontext
+from typing import TypeVar
 from urllib.parse import urlsplit
 
 
@@ -14,6 +15,27 @@ MAX_REQUEST_BYTES = 64 * 1024 * 1024
 
 class SessionError(RuntimeError):
     """A failed v2 session call. An explicit v2 run must report the failure."""
+
+
+Record = TypeVar("Record")
+
+
+def result_batches(
+    rows: Iterable[tuple[str, Record]], *, limit: int, overhead: int = 0
+) -> Iterator[dict[str, Record]]:
+    """Bound the working batch before serializing the request. Keep a case atomic."""
+    batch = {}
+    size = overhead
+    for name, record in rows:
+        cost = len(json.dumps({name: record}, separators=(",", ":"), allow_nan=False))
+        if batch and (size + cost > UPLOAD_TARGET or len(batch) >= limit):
+            yield batch
+            batch = {}
+            size = overhead
+        batch[name] = record
+        size += cost
+    if batch:
+        yield batch
 
 
 class V2Session:
@@ -87,6 +109,23 @@ class V2Session:
             raise AttributeError(method)
 
         def call(*args: object) -> object:
+            if (
+                method == "insert_test_file_fps"
+                and args
+                and isinstance(args[0], dict)
+                and args[0]
+            ):
+                reports, rest = args[0], args[1:]
+                result = None
+                overhead = len(json.dumps(rest, separators=(",", ":"))) + 128
+                for batch in result_batches(
+                    reports.items(), limit=len(reports), overhead=overhead
+                ):
+                    result = send(batch, *rest)
+                return result
+            return send(*args)
+
+        def send(*args: object) -> object:
             self._sequence += 1
             identifier = str(self._sequence)
             body = json.dumps(
@@ -94,15 +133,6 @@ class V2Session:
                 separators=(",", ":"),
                 allow_nan=False,
             ).encode()
-            # Split before sending. A fixture can add thousands of inputs to each result.
-            if method == "insert_test_file_fps" and len(body) > UPLOAD_TARGET:
-                reports, *rest = args
-                if isinstance(reports, dict) and len(reports) > 1:
-                    del body
-                    items = list(reports.items())
-                    half = len(items) // 2
-                    call(dict(items[:half]), *rest)
-                    return call(dict(items[half:]), *rest)
             if len(body) > MAX_REQUEST_BYTES:
                 raise SessionError(
                     f"Testmon v2 {method} exceeds the server's 64 MiB request limit"

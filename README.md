@@ -175,6 +175,13 @@ matches. Observed checkout file reads and directory listings enter the graph.
 An observed subprocess, connection, or untracked external read during
 execution leaves the result incomplete for reuse.
 
+Workers release coverage and import data after xdist sends each report.
+If a shared fixture is still open, the controller writes the waiting result
+to a compressed temporary file. It reads results back in batches after
+teardown and closes the file when the backlog drains or pytest exits.
+The controller uses an unnamed SQLite scratch file so it can recycle space
+for each released record. Only the server stores reusable history.
+
 In ordinary live v2 sessions, Python and the pytest runner and plugin
 versions identify the environment. Testmon tracks application packages as
 inputs to the tests that use them. The controller hashes the resolved

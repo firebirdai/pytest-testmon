@@ -88,3 +88,27 @@ def test_session_close_bounds_publication_and_preserves_conflicting_identities()
     conflict = results[names[-1]]
     assert {dep["fsha"] for dep in conflict["deps"]} == {"changed", "first"}
     assert "completed" not in conflict
+
+
+def test_session_fixture_releases_distinct_graphs_before_finalization():
+    observations = CompletedObservations()
+    references = []
+    for index in range(12):
+        name = f"case_{index}"
+        path = Filename(f"unique_{index}.py")
+        references.append(weakref.ref(path))
+        record_pass(observations, name, ("session",))
+        assert not observations.accept({name: fingerprint(path)})
+        del path
+    gc.collect()
+    assert all(ref() is None for ref in references)
+
+    record_pass(observations, "end", closed=("session",))
+    results = observations.accept({"end": fingerprint("end.py")})
+    for index in range(12):
+        result = results[f"case_{index}"]
+        assert result["completed"]
+        assert {dep["filename"] for dep in result["deps"]} == {
+            f"unique_{index}.py",
+            "end.py",
+        }

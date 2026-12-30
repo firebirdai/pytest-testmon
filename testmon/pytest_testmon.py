@@ -288,10 +288,10 @@ def init_testmon_data(config: Config, timing=None):
     )
     if timing:
         timing.phase("testmon.select")
+    config.testmon_data = testmon_data
     testmon_data.determine_stable(explicit_files(config))
     if timing:
         timing.selected(testmon_data)
-    config.testmon_data = testmon_data
     config.testmon_v2_session = session
 
 
@@ -426,17 +426,20 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
                 ),
                 SHARED_COLLECTION,
             )
-        config.pluginmanager.register(
-            LiveResults(
-                config.testmon_v2_session,
-                config.testmon_data.exec_id,
-                config.rootpath,
-                selector.reuse_veto,
-            ),
-            "testmon-v2-live-results",
+        live = LiveResults(
+            config.testmon_v2_session,
+            config.testmon_data.exec_id,
+            config.rootpath,
+            selector.reuse_veto,
         )
+        config.add_cleanup(live.close)
+        config.pluginmanager.register(live, "testmon-v2-live-results")
 
     if should_collect:
+        completed = None
+        if live_controller and selector is not None:
+            completed = CompletedObservations(selector.restored)
+            config.add_cleanup(completed.close)
         config.pluginmanager.register(
             TestmonCollect(
                 TestmonCollector(
@@ -454,9 +457,7 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
                 config.testmon_data,
                 running_as=running_as,
                 live_worker=live_worker,
-                completed=CompletedObservations(selector.restored)
-                if live_controller and selector is not None
-                else None,
+                completed=completed,
             ),
             "TestmonCollect",
         )
@@ -632,7 +633,8 @@ class TestmonCollect:
             active_files.reset(token)
         if observed:
             self.collection_inputs[collector] = observed
-        self.raw_test_names.extend(found_tests(outcome))
+        if self._running_as != "worker":
+            self.raw_test_names.extend(found_tests(outcome))
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_collection_modifyitems(self, session, config, items):  # pylint: disable=unused-argument
@@ -687,6 +689,8 @@ class TestmonCollect:
                 report.__dict__.pop("nodes_imports", None)
                 report.__dict__.pop("module_index", None)
                 report.__dict__.pop("testmon_teardowns", None)
+                report.__dict__.pop("testmon_required_fixtures", None)
+                report.__dict__.pop("testmon_closed_fixtures", None)
             self._worker_reports.clear()
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
@@ -822,7 +826,7 @@ class TestmonCollect:
     @pytest.hookimpl(trylast=True)
     def pytest_runtest_logreport(self, report):
         if self._running_as == "worker":
-            if report.when == "teardown":
+            if self.live_worker or report.when == "teardown":
                 self._worker_reports.append(report)
             return
 
@@ -832,6 +836,8 @@ class TestmonCollect:
         phases[report.when] = PhaseResult(report.outcome, report.duration)
         if self.completed is not None:
             self.completed.record(report)
+            report.__dict__.pop("testmon_required_fixtures", None)
+            report.__dict__.pop("testmon_closed_fixtures", None)
         if report.when == "teardown" and hasattr(report, "nodes_files_lines"):
             # Pytest's terminal statistics may retain the report until exit.
             # These fields belong to testmon and have already crossed the wire.

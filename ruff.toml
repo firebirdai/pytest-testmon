@@ -37,7 +37,7 @@ exclude = [
 ]
 
 [lint]
-select = ["E", "F"]
+select = ["E", "F", "C419"]
 ignore = [ "E501", "F841"]
 exclude = [ "tests/**", ]
 
