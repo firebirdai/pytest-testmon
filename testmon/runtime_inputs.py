@@ -14,6 +14,7 @@ from testmon.file_inputs import (
     active_files,
     collect_import_inputs,
     file_identity,
+    is_tracked_git_io,
     record_directory_scan,
     record_input,
 )
@@ -124,7 +125,8 @@ def audit(event: str, args: tuple[object, ...]) -> None:
         return
     root, observed = scope
     if event in OPAQUE_EVENTS:
-        record_input(observed, OPAQUE, None)
+        if not is_tracked_git_io(event, args):
+            record_input(observed, OPAQUE, None)
         return
     if event in ("os.listdir", "os.scandir") and _pytest_discovery_scan(event):
         return
@@ -134,7 +136,8 @@ def audit(event: str, args: tuple[object, ...]) -> None:
             return
     source = args[0]
     if not isinstance(source, (bytes, str, os.PathLike)):
-        record_input(observed, OPAQUE, None)
+        if not is_tracked_git_io(event, args):
+            record_input(observed, OPAQUE, None)
         return
     path = Path(os.path.abspath(os.fsdecode(source)))
     if event == "open":

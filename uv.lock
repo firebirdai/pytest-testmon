@@ -626,6 +626,7 @@ dependencies = [
     { name = "coverage" },
     { name = "packaging" },
     { name = "pytest" },
+    { name = "urllib3" },
 ]
 
 [package.optional-dependencies]
@@ -657,6 +658,7 @@ requires-dist = [
     { name = "opentelemetry-sdk", marker = "extra == 'telemetry'", specifier = ">=1.30,<2" },
     { name = "packaging", specifier = ">=20" },
     { name = "pytest", specifier = ">=5,<10" },
+    { name = "urllib3", specifier = ">=2.7,<3" },
 ]
 provides-extras = ["telemetry"]
 

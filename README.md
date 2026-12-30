@@ -42,7 +42,21 @@ continues. Skipping a test still requires matching completed evidence.
 A required v2 call allows 60 seconds to connect and five minutes per
 response read. Optional work hints and live lookups use a separate
 three-second connection. Final confirmation of reused results uses the
-required call budget. A slow write is never retried automatically.
+required call budget.
+
+The v2 transport uses urllib3 connection pools with exponential backoff
+and jitter. Required lookups, result uploads and finish calls retry temporary
+HTTP failures (408, 429, 500, 502, 503 and 504). The retry budget is eight
+additional attempts, including up to two read retries. The per-attempt
+timeouts still apply. Peer hints use a separate connection without retries
+so a slow peer cannot hold up execution.
+
+A repeated upload sends the same JSON body, execution ID and request ID.
+This requires a server that deduplicates accepted result events within
+an open execution, as Firebird's Fluree server does. Registration, attribute
+replacement and deletion retry connection establishment only. Authentication
+failures, invalid messages and RPC faults surface to the caller.
+
 For result uploads, Testmon splits large batches before transmission,
 targeting 4 MiB per request and keeping each test and its dependencies
 together. One large result may exceed the target but must fit the server's
@@ -161,6 +175,21 @@ do not change the selection input. Explicit reads during a pytest collector
 also become inputs to the cases it collects. That lets Testmon revisit a
 collector when a new file can add a parameterized case. Reads made by a
 subprocess still need separate tracking.
+
+For an inventory defined by Git's index, use `git_tracked_paths` with the
+pathspecs your check uses:
+
+```python
+from pathlib import Path
+from testmon.file_inputs import git_tracked_paths, read_text
+
+for dockerfile in git_tracked_paths(Path.cwd(), "Dockerfile", "**/Dockerfile"):
+    validate(read_text(dockerfile))
+```
+
+Adding or removing a matching tracked path changes the inventory input.
+Untracked paths leave it unchanged. Use `read_text` for the contents of each
+returned file.
 
 ### Collaborative results with xdist
 

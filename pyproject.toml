@@ -30,6 +30,7 @@ dependencies = [
     "pytest<10,>=5",
     "packaging>=20",
     "coverage>=6,<8",
+    "urllib3>=2.7,<3",
 ]
 
 [project.optional-dependencies]
