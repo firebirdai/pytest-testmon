@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 
 
 RESPONSE_TIMEOUT = 300
+UPLOAD_TARGET = 4 * 1024 * 1024
+MAX_REQUEST_BYTES = 64 * 1024 * 1024
 
 
 class SessionError(RuntimeError):
@@ -61,7 +63,7 @@ class V2Session:
 
     def _exchange(self, method: str, body: bytes) -> bytes:
         request = (
-            self._timing.rpc(method, self._headers)
+            self._timing.rpc(method, self._headers, len(body))
             if self._timing
             else nullcontext(self._headers)
         )
@@ -92,6 +94,19 @@ class V2Session:
                 separators=(",", ":"),
                 allow_nan=False,
             ).encode()
+            # Split before sending. A fixture can add thousands of inputs to each result.
+            if method == "insert_test_file_fps" and len(body) > UPLOAD_TARGET:
+                reports, *rest = args
+                if isinstance(reports, dict) and len(reports) > 1:
+                    del body
+                    items = list(reports.items())
+                    half = len(items) // 2
+                    call(dict(items[:half]), *rest)
+                    return call(dict(items[half:]), *rest)
+            if len(body) > MAX_REQUEST_BYTES:
+                raise SessionError(
+                    f"Testmon v2 {method} exceeds the server's 64 MiB request limit"
+                )
             try:
                 try:
                     payload = self._exchange(method, body)

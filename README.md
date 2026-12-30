@@ -43,6 +43,12 @@ A required v2 call allows 60 seconds to connect and five minutes per
 response read. Optional work hints and live lookups use a separate
 three-second connection. Final confirmation of reused results uses the
 required call budget. A slow write is never retried automatically.
+For result uploads, Testmon splits large batches before transmission,
+targeting 4 MiB per request and keeping each test and its dependencies
+together. One large result may exceed the target but must fit the server's
+64 MiB request limit. The client reports encoded bytes in the
+`http.request.body.size` span attribute.
+
 The controller uses the test names returned at selection when registering
 new cases, avoiding a second historical lookup after collection.
 

@@ -238,3 +238,27 @@ def test_required_response_can_outlive_the_connect_budget():
     with session_server(200, reply, timeout=0.1, read_timeout=2) as (client, calls):
         assert client.initiate_execution("ci", "", "3.11", {}) == {"exec_id": 7}
         assert len(calls) == 1
+
+
+def test_upload_splits_large_wire_bodies_without_replaying_or_splitting_cases():
+    def reply(payload):
+        return {"jsonrpc": "2.0", "id": payload["id"], "result": None}
+
+    reports = {
+        f"test_a.py::test_{i}": {"deps": [{"filename": "é" * 190_000, "fsha": str(i)}]}
+        for i in range(4)
+    }
+    with session_server(200, reply) as (client, calls):
+        client.insert_test_file_fps(reports, 3)
+
+    assert len(calls) > 1
+    received = []
+    for _, _, request in calls:
+        batch, execution = request["params"]
+        assert request["method"] == "insert_test_file_fps"
+        assert execution == 3
+        assert (
+            len(json.dumps(request, separators=(",", ":")).encode()) <= 4 * 1024 * 1024
+        )
+        received.extend(batch.items())
+    assert received == list(reports.items())
