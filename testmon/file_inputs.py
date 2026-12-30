@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import stat
 
+from testmon.package_inputs import PACKAGE_PREFIX, package_identity
+
 LEGACY_FILE_INPUT_PREFIX = "@testmon-file:"
 FILE_INPUT_PREFIX = "@testmon-file-v2:"
 FileInputs = dict[str, str | None]
@@ -27,7 +29,7 @@ class _ActiveFileInputs:
     def get(self) -> FileInputScope | None:
         return self._scope
 
-    def set(self, scope: FileInputScope) -> FileInputScope | None:
+    def set(self, scope: FileInputScope | None) -> FileInputScope | None:
         previous = self._scope
         self._scope = scope
         return previous
@@ -98,7 +100,12 @@ CONTENTS_V1 = "contents-v1"
 
 def is_explicit_input(name: str) -> bool:
     return name.startswith(
-        (FILE_INPUT_PREFIX, LEGACY_FILE_INPUT_PREFIX, DIRECTORY_INPUT_PREFIX)
+        (
+            FILE_INPUT_PREFIX,
+            LEGACY_FILE_INPUT_PREFIX,
+            DIRECTORY_INPUT_PREFIX,
+            PACKAGE_PREFIX,
+        )
     )
 
 
@@ -211,6 +218,8 @@ def _tracked_glob(
 
 
 def input_identity(root: Path, name: str) -> str | None:
+    if name.startswith(PACKAGE_PREFIX):
+        return package_identity(name.removeprefix(PACKAGE_PREFIX))
     if not name.startswith(DIRECTORY_INPUT_PREFIX):
         return file_identity(root, name)
     try:

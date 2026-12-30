@@ -1,4 +1,6 @@
 import json
+import os
+from collections.abc import Callable
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -6,6 +8,7 @@ from threading import Thread
 import pytest
 
 from testmon.db import DB
+from testmon.live_results import InputRow
 
 pytest_plugins = ("pytester",)
 
@@ -20,6 +23,8 @@ def v2_run(pytester, monkeypatch):
     monkeypatch.setenv("TMNET_API_KEY", "fixture-key")
 
     calls = []
+    live_inputs: Callable[[list[str]], list[InputRow]] | None = None
+    live_work: Callable[[list[str], list[str]], list[str]] | None = None
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -29,7 +34,11 @@ def v2_run(pytester, monkeypatch):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(payload)
             method = payload["method"]
-            if method in {"live_test_inputs", "live_work"}:
+            if method == "live_test_inputs" and live_inputs is not None:
+                result = live_inputs(payload["params"][1])
+            elif method == "live_work" and live_work is not None:
+                result = live_work(*payload["params"][1:])
+            elif method in {"live_test_inputs", "live_work"}:
                 result = []
             else:
                 with closing(DB(str(database))) as data:
@@ -50,9 +59,23 @@ def v2_run(pytester, monkeypatch):
         worker.start()
         url = f"http://127.0.0.1:{server.server_port}/"
 
-        def run():
+        def run(
+            *args,
+            lookup: Callable[[list[str]], list[InputRow]] | None = None,
+            announce: Callable[[list[str], list[str]], list[str]] | None = None,
+        ):
+            nonlocal live_inputs, live_work
+            live_inputs = lookup
+            live_work = announce
             return pytester.runpytest_subprocess(
-                "--tmnet", "-o", f"tmnet_url={url}", "-n", "2", "--dist", "loadfile"
+                "--tmnet",
+                "-o",
+                f"tmnet_url={url}",
+                "-n",
+                "2",
+                "--dist",
+                "loadfile",
+                *args,
             )
 
         try:
@@ -177,3 +200,111 @@ def test_fixture_pass_remains_reusable_when_next_parameter_skips_setup(
     repeat = run()
     assert repeat.ret == pytest.ExitCode.OK
     assert repeat.parseoutcomes().get("passed", 0) == 0
+
+
+def test_unchanged_discovery_is_reused_and_new_tests_are_found(pytester, v2_run):
+    run, calls = v2_run
+    marker = pytester.path.parent / (pytester.path.name + ".discovered")
+    source = f"""
+with open({str(marker)!r}, "a") as record:
+    record.write("collected\\n")
+def test_first(): pass
+"""
+    pytester.makepyfile(test_known=source)
+    run().assert_outcomes(passed=1)
+    assert sum(call["method"] == "all_test_executions" for call in calls) == 1
+    assert marker.read_text().splitlines() == ["collected"]
+    run().assert_outcomes(passed=0)
+    assert marker.read_text().splitlines() == ["collected"]
+    pytester.makepyfile(test_known=source + "\ndef test_new(): assert False\n")
+    run().assert_outcomes(failed=1)
+    assert marker.read_text().splitlines() == ["collected", "collected"]
+
+
+def test_discovery_input_change_exposes_an_added_parameter(pytester, v2_run):
+    counts = pytester.path / "count.txt"
+    counts.write_text("1")
+    pytester.makepyfile(
+        test_dynamic="""
+        import pytest
+        from pathlib import Path
+
+        @pytest.mark.parametrize("n", range(int(Path("count.txt").read_text())))
+        def test_value(n):
+            assert n == 0
+        """
+    )
+    run, _ = v2_run
+
+    run().assert_outcomes(passed=1)
+    run().assert_outcomes(passed=0)
+    counts.write_text("2")
+    run().assert_outcomes(passed=1, failed=1)
+
+
+def test_worker_releases_sent_coverage_even_if_pytest_keeps_the_report(
+    pytester, v2_run
+):
+    pytester.makeconftest("""
+        from pathlib import Path
+        import pytest
+
+        retained = []
+
+        @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+        def pytest_runtest_logreport(report):
+            yield
+            if report.when in ("setup", "call", "teardown"):
+                retained.append(report)
+
+        def pytest_sessionfinish(session):
+            if retained:
+                fields = ("nodes_files_lines", "nodes_imports", "module_index", "testmon_teardowns",
+                          "testmon_required_fixtures", "testmon_closed_fixtures")
+                pending = [key for report in retained for key in fields if getattr(report, key, None)]
+                owner = "worker" if hasattr(session.config, "workerinput") else "controller"
+                Path(owner + ".txt").write_text(",".join(pending))
+        """)
+    pytester.makepyfile(
+        test_a="""
+        import pytest
+
+        @pytest.fixture(scope="session")
+        def value():
+            return 42
+
+        def test_value(value):
+            assert value == 42
+    """
+    )
+    run, calls = v2_run
+    result = run()
+    result.assert_outcomes(passed=1)
+    for owner in ("worker", "controller"):
+        assert (pytester.path / f"{owner}.txt").read_text() == ""
+    assert any(
+        record.get("completed")
+        for call in calls
+        if call["method"] == "insert_test_file_fps"
+        for record in call["params"][0].values()
+    )
+
+
+def test_installed_package_changes_collection_in_conftest(
+    pytester, monkeypatch, tmp_path_factory, v2_run
+):
+    site = tmp_path_factory.mktemp("collection-site-packages")
+    monkeypatch.setenv("PYTHONPATH", str(site), prepend=os.pathsep)
+    package = site / "collected_cases.py"
+    package.write_text("CASES = [0]\n")
+    pytester.makeconftest("""
+        from collected_cases import CASES
+
+        def pytest_generate_tests(metafunc):
+            metafunc.parametrize("n", CASES)
+    """)
+    pytester.makepyfile(test_numbers="def test_n(n): assert n == 0")
+    run, _ = v2_run
+    run().assert_outcomes(passed=1)
+    package.write_text("CASES = [0, 1]\n")
+    run().assert_outcomes(failed=1, passed=1)

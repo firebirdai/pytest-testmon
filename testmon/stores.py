@@ -22,6 +22,7 @@ The stores:
                  that hands the facts over beside the tests
 """
 
+import hashlib
 import http.client
 import json
 import os
@@ -38,6 +39,7 @@ from testmon import codec
 from testmon import TESTMON_VERSION
 from testmon.codec import AFFECTED, COLLECT, FAILED, RUN_ALL, SKIP, STABLE
 from testmon.common import get_logger
+from testmon.package_inputs import PACKAGE_POLICY
 from testmon.process_code import Module, get_files_shas, methods_to_checksums
 
 logger = get_logger(__name__)
@@ -306,12 +308,15 @@ class CallsStore:  # pylint: disable=too-many-instance-attributes
                 with_plain_dependencies(tests, dependency_sets), self.exec_id
             )
 
+    def _stored_names(self):
+        return set(self.database.all_test_executions(self.exec_id))
+
     def _collected(self, files):
         """Record the tests that were found and are not known, so that they are affected
         until they run. Where the list of a file is whole, forget its other tests, and
         record that this version of the file was collected."""
         found = {name for names, _ in files.values() for name in names}
-        stored = set(self.database.all_test_executions(self.exec_id))
+        stored = self._stored_names()
         collections = {name for name in stored if collected_file(name) is not None}
         known = stored - collections
         records = {**not_run_yet(found - known), **self._collections(files)}
@@ -370,9 +375,78 @@ class CallsStore:  # pylint: disable=too-many-instance-attributes
 
 
 class SessionCallsStore(CallsStore):
-    """Keep collection records out of the Firebird v2 observation history."""
+    """Use a discovery digest alongside the real outcomes, never a synthetic test."""
+
+    discovery: dict[str, str] | None = None
+    discovery_key: str = ""
+    known_names: set[str] | None = None
+
+    def _stored_names(self):
+        if self.known_names is None:
+            return super()._stored_names()
+        return self.known_names
+
+    def _collected(self, files):
+        # Collection may outlive the HTTP keep-alive. Reconnect before sending any write.
+        self.database.close()
+        super()._collected(files)
+        if self.known_names is not None:
+            # A partial report and the final union can overlap. Register each case once.
+            self.known_names.update(
+                name for names, _ in files.values() for name in names
+            )
+
+    def _digest(self, path, names):
+        if self.source_tree is None:
+            return None
+        module = self.source_tree.get_file(path)
+        if not module or not module.fs_fsha or not names:
+            return None
+        data = json.dumps([module.fs_fsha, sorted(names)], separators=(",", ":"))
+        return hashlib.sha256(data.encode()).hexdigest()
+
+    def plan(self, question):
+        plan = super().plan(question)
+        # V2 selection already read this execution's immutable view of prior results.
+        self.known_names = set(plan.stable or ()).union(plan.tests)
+        if not question.environment[2].startswith(PACKAGE_POLICY):
+            return plan
+        # The existing server attribute is scoped to the project. Each environment
+        # records one digest per file. Concurrent updates can cost a cache hit.
+        scope = hashlib.sha256(json.dumps(question.environment).encode()).hexdigest()
+        self.discovery_key = "collection-v1:" + scope
+        self.discovery = self.database.fetch_attribute(self.discovery_key) or {}
+        stable = {}
+        for name in plan.stable or ():
+            stable.setdefault(home_file(name), []).append(name)
+        runnable = {home_file(name) for name in plan.tests}
+        for path, names in stable.items():
+            if path in runnable:
+                continue
+            digest = self.discovery.get(path)
+            if (
+                digest
+                and path not in question.explicit_files
+                and digest == self._digest(path, names)
+            ):
+                plan.files[path] = SKIP
+        return plan
 
     def _collections(self, files):
+        if self.discovery is None:
+            return {}
+        updated = self.discovery.copy()
+        for path, (names, complete) in files.items():
+            if not complete:
+                continue
+            digest = self._digest(path, names)
+            if digest:
+                updated[path] = digest
+            else:
+                updated.pop(path, None)
+        if updated != self.discovery:
+            self.database.write_attribute(self.discovery_key, updated)
+            self.discovery = updated
         return {}
 
 

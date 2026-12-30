@@ -45,7 +45,9 @@ from testmon.process_code import (
     Module,
 )
 from testmon.imports import ImportGraph, NameGraph
+from testmon.package_inputs import PACKAGE_POLICY, PACKAGE_PREFIX, imports_by_checksum
 from testmon.file_inputs import (
+    FILE_INPUT_PREFIX,
     FileInputs,
     input_checksums,
     input_identity,
@@ -76,6 +78,7 @@ FINGERPRINT_VERSION = 2
 
 TEST_BATCH_SIZE = 250
 FIXTURE_CONTEXT_PREFIX = "@testmon-fixture:"
+TEARDOWN_CONTEXT_PREFIX = "@testmon-teardown:"
 
 CHECKUMS_ARRAY_TYPE = "I"
 DB_FILENAME = ".testmondata"
@@ -133,9 +136,14 @@ class SourceTree:
 
     def get_file(self, filename):
         if is_explicit_input(filename):
+            if filename in self.cache:
+                return self.cache[filename]
             identity = input_identity(Path(self.rootdir).resolve(), filename)
             checksums = input_checksums(filename, identity)
-            return FileInput(identity, checksums) if identity and checksums else None
+            result = FileInput(identity, checksums) if identity and checksums else None
+            if filename.startswith(PACKAGE_PREFIX):
+                self.cache[filename] = result
+            return result
         if filename not in self.cache:
             code, fsha = get_source_sha(directory=self.rootdir, filename=filename)
             if fsha:
@@ -381,6 +389,9 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
         self._executed = [0, 0.0]  # tests that had to run, and their seconds
         self._settings = {}
         self.names = NameGraph(self.source_tree)
+        self.package_tracking = False
+        self.package_imports: dict[str, dict[int, set[str]]] = {}
+        self.collection_hooks: dict[str, tuple[int, ...]] = {}
 
     @classmethod
     def for_local_run(  # pylint: disable=too-many-arguments
@@ -416,6 +427,7 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
 
         if system_packages is None:
             system_packages = get_system_packages()
+        self.package_tracking = system_packages.startswith(PACKAGE_POLICY)
         system_packages = drop_patch_version(system_packages)
         # Keep the existing key for results collected with import tracking.
         # Old clients could omit import dependencies and used a different key.
@@ -608,12 +620,25 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
         sets_by_key = {}
         nodes_imports = nodes_imports or {}
         self.names.use(module_index)
+        project_modules = (
+            {name.partition(".")[0] for name in module_index[0]}
+            if self.package_tracking and module_index
+            else set()
+        )
         for context in nodes_files_lines:
             checksums = {}  # filename: checksums of the blocks the test depends on
             executed = []
             explicit = []
+            loaded_packages = set()
             for filename, covered in nodes_files_lines[context].items():
+                if self.package_tracking and filename.startswith(PACKAGE_PREFIX):
+                    loaded_packages.add(filename.removeprefix(PACKAGE_PREFIX))
+                    continue
                 if is_explicit_input(filename):
+                    if self.package_tracking and filename.startswith(FILE_INPUT_PREFIX):
+                        path = filename.removeprefix(FILE_INPUT_PREFIX)
+                        if path == "conftest.py" or path.endswith("/conftest.py"):
+                            self._depend_on_collection(checksums, path)
                     explicit.append(
                         {
                             "filename": filename,
@@ -633,6 +658,28 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
                 module = self.source_tree.get_file(filename)
                 if module:
                     self._depend(checksums, filename, module.around)
+            if self.package_tracking:
+                self._depend_on_collection(checksums, home_file(context))
+                packages = self._packages_for(checksums) | loaded_packages
+                for package in sorted(packages):
+                    target = package.removeprefix("?")
+                    if (
+                        target in sys.stdlib_module_names
+                        or target in project_modules
+                        or (package != target and target in packages)
+                    ):
+                        continue
+                    name = PACKAGE_PREFIX + package
+                    installed = self.source_tree.get_file(name)
+                    identity = installed.fs_fsha if installed else None
+                    explicit.append(
+                        {
+                            "filename": name,
+                            "mtime": None,
+                            "fsha": identity,
+                            "method_checksums": input_checksums(name, identity) or [-1],
+                        }
+                    )
             deps_n_outcomes: DepsNOutcomes = {
                 "deps": [
                     *(
@@ -651,6 +698,41 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
             deps_n_outcomes["forced"] = self.is_stable(context)
             test_executions_fingerprints[context] = deps_n_outcomes
         return test_executions_fingerprints, dict(sets_by_key.values())
+
+    def _depend_on_collection(self, checksums: dict[str, set[int]], path: str) -> None:
+        # Collection hooks run before coverage starts for any individual test.
+        if path not in self.collection_hooks:
+            module = self.source_tree.get_file(path)
+            self.collection_hooks[path] = (
+                tuple(
+                    block.index
+                    for block in module.blocks
+                    if block.name.startswith(("pytest_collect", "pytest_pycollect"))
+                    or block.name
+                    in {
+                        "pytest_generate_tests",
+                        "pytest_ignore_collect",
+                        "pytest_make_parametrize_id",
+                    }
+                )
+                if isinstance(module, Module)
+                else ()
+            )
+        if hooks := self.collection_hooks[path]:
+            self._depend(checksums, path, hooks)
+
+    def _packages_for(self, checksums: dict[str, set[int]]) -> set[str]:
+        """Follow imports only in the blocks reached by this test, including shared fixtures."""
+        packages: set[str] = set()
+        for filename, selected in checksums.items():
+            if filename not in self.package_imports:
+                module = self.source_tree.get_file(filename)
+                if not isinstance(module, Module):
+                    return {"*"}
+                self.package_imports[filename] = imports_by_checksum(module)
+            for checksum in selected:
+                packages.update(self.package_imports[filename].get(checksum, ()))
+        return packages
 
     def _depend(self, checksums, filename, blocks):
         for file, found in self.names.reached(filename, blocks).items():
@@ -980,6 +1062,7 @@ class TestmonCollector:
         self.file_inputs: dict[str, FileInputs] = {}
         self.import_inputs: dict[str, FileInputs] = {}
         self.fixture_coverage: dict[str, dict[str, set[int]]] = {}
+        self.teardowns = {}
         self.skipped_fixture_setups: set[str] = set()
         self.streaming = streaming
         self.last_flush = monotonic()
@@ -1221,6 +1304,11 @@ class TestmonCollector:
             for lineno, contexts in contexts_by_lineno.items():
                 files_lines.setdefault(file, set()).add(lineno)
                 for context in contexts:
+                    if context.startswith(TEARDOWN_CONTEXT_PREFIX):
+                        context = context.removeprefix(TEARDOWN_CONTEXT_PREFIX)
+                        self.teardowns.setdefault(context, {}).setdefault(
+                            relfilename, set()
+                        ).add(lineno)
                     if not context.startswith(FIXTURE_CONTEXT_PREFIX):
                         nodes_files_lines.setdefault(context, {}).setdefault(
                             relfilename, set()

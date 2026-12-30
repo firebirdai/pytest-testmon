@@ -1,21 +1,31 @@
 """Incremental dispatch for the proof-aware xdist loadfile scheduler."""
 
 from collections import deque
+from collections.abc import Sequence
 from hashlib import sha256
 from itertools import chain, islice
 from threading import Thread
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar, final
 
 from pytest import Config
+from _pytest.terminal import TerminalReporter
 from xdist.remote import Producer
 from xdist.scheduler.loadfile import LoadFileScheduling
 from xdist.workermanage import WorkerController
 
 from testmon.live_results import LOOKUP_SIZE
+from testmon.sharded_collection import SHARED_COLLECTION, SharedCollection
 
 if TYPE_CHECKING:
+    from typing_extensions import override
+
     from testmon.live_results import LiveResults
     from testmon.proof_events import ProofEvents
+else:
+    _Method = TypeVar("_Method")
+
+    def override(method: _Method) -> _Method:
+        return method
 
 
 class IncrementalLoadFileScheduling(LoadFileScheduling):
@@ -61,8 +71,16 @@ class IncrementalLoadFileScheduling(LoadFileScheduling):
     def plan_ahead(self) -> None:
         pass
 
-    def take_group(self) -> tuple[str, deque[str]]:
+    def take_group(
+        self, _node: WorkerController | None = None, /
+    ) -> tuple[str, deque[str]] | None:
         return self._unassigned.popleft()
+
+    def item_index(self, _node: WorkerController, nodeid: str, /) -> int:
+        return self._indices[nodeid]
+
+    def has_group_for(self, _node: WorkerController, /) -> bool:
+        return bool(self._unassigned)
 
     def _reschedule(self, node: WorkerController) -> None:
         if node.shutting_down or node not in self.registered_collections:
@@ -74,7 +92,10 @@ class IncrementalLoadFileScheduling(LoadFileScheduling):
             if node not in self._remainder:
                 if not self._unassigned:
                     break
-                self._remainder[node] = self.take_group()
+                group = self.take_group(node)
+                if group is None:
+                    break
+                self._remainder[node] = group
             scope, remaining = self._remainder[node]
             nodeid = remaining.popleft()
             if not remaining:
@@ -82,7 +103,7 @@ class IncrementalLoadFileScheduling(LoadFileScheduling):
             if self.reuse(scope, nodeid):
                 continue
             assigned.setdefault(scope, {})[nodeid] = False
-            indices.append(self._indices[nodeid])
+            indices.append(self.item_index(node, nodeid))
             slots -= 1
         if indices:
             node.send_runtest_some(indices)
@@ -90,7 +111,7 @@ class IncrementalLoadFileScheduling(LoadFileScheduling):
         if (
             not self._priming_workers
             and node not in self._remainder
-            and not self._unassigned
+            and not self.has_group_for(node)
         ):
             # A shutdown marker supplies lookahead for the worker's final item.
             node.shutdown()
@@ -107,15 +128,24 @@ class IncrementalLoadFileScheduling(LoadFileScheduling):
         self._reschedule(node)
 
     def remove_node(self, node: WorkerController) -> str | None:
+        return self._requeue_node(node, retry_crash=True)
+
+    def _requeue_node(
+        self, node: WorkerController, *, retry_crash: bool = True
+    ) -> str | None:
         assigned = self.assigned_work.pop(node)
         crashitem = next(
             (nodeid for group in assigned.values() for nodeid in group), None
         )
         retry = {scope: deque(group) for scope, group in assigned.items()}
+        if crashitem is not None and not retry_crash:
+            _ = retry[self._split_scope(crashitem)].popleft()
         if remainder := self._remainder.pop(node, None):
             scope, pending = remainder
             retry.setdefault(scope, deque()).extend(pending)
-        self._unassigned.extend(retry.items())
+        self._unassigned.extend(
+            (scope, cases) for scope, cases in retry.items() if cases
+        )
         for worker in self.nodes:
             self._reschedule(worker)
         return crashitem
@@ -212,10 +242,127 @@ class ProofLoadFileScheduling(IncrementalLoadFileScheduling):
         return sorted(groups.items(), key=priority)
 
 
+@final
 class LiveLoadFileScheduling(IncrementalLoadFileScheduling):
     def __init__(self, config: Config, log: Producer, results: "LiveResults") -> None:
         super().__init__(config, log)
         self.results = results
+        plugin = config.pluginmanager.get_plugin(SHARED_COLLECTION)
+        self.shared = plugin if isinstance(plugin, SharedCollection) else None
+        self.slot_collections: dict[int, list[str]] = {}
+        self.group_slots: dict[str, int] = {}
+        self.local_indexes: dict[WorkerController, dict[str, int]] = {}
+        self.collection_drift = False
+
+    @property
+    @override
+    def collection_is_completed(self) -> bool:
+        if self.shared is not None:
+            return len(self.slot_collections) == self.numnodes
+        return super().collection_is_completed
+
+    @override
+    def add_node_collection(
+        self,
+        node: WorkerController,
+        collection: Sequence[str],
+        group_names: Sequence[str | None] | None = None,
+    ) -> None:
+        if self.shared is None:
+            super().add_node_collection(node, collection)
+            return
+        slot = self.shared.slot(node)
+        names = list(collection)
+        previous = self.slot_collections.setdefault(slot, names)
+        if previous != names:
+            self._reject_collection(
+                f"Replacement changed the collection for worker slot {slot}"
+            )
+            return
+        for name in names:
+            file = self._split_scope(name)
+            if self.group_slots.setdefault(file, slot) != slot:
+                self._reject_collection(f"Multiple workers collected {file}")
+                return
+        self.registered_collections[node] = names
+        self.local_indexes[node] = {name: index for index, name in enumerate(names)}
+        if self.collection is None:
+            # Start looking up late results while the remaining workers collect.
+            self.results.watch(
+                list(
+                    islice(
+                        chain.from_iterable(self.slot_collections.values()), LOOKUP_SIZE
+                    )
+                )
+            )
+
+    def _reject_collection(self, message: str) -> None:
+        from pytest import CollectReport
+
+        self.collection_drift = True
+        self.config.hook.pytest_collectreport(
+            report=CollectReport(
+                nodeid="Testmon shared collection",
+                outcome="failed",
+                longrepr=message,
+                result=[],
+            )
+        )
+
+    @override
+    def schedule(self) -> None:
+        if self.shared is None:
+            super().schedule()
+            return
+        if self.collection_drift or (
+            self.shared.failed and not self.shared.continue_after_collection_error
+        ):
+            self.collection = []
+            for node in self.nodes:
+                node.shutdown()
+            return
+        if self.collection is None:
+            self.collection = list(chain.from_iterable(self.slot_collections.values()))
+            if len(self.collection) != len(set(self.collection)):
+                self._reject_collection("Multiple workers collected the same test")
+                self.collection = []
+                for node in self.nodes:
+                    node.shutdown()
+                return
+            groups: dict[str, deque[str]] = {}
+            for name in self.collection:
+                groups.setdefault(self._split_scope(name), deque()).append(name)
+            self.shared.remember_runnable(self.collection)
+            self.prepare_groups(groups)
+            terminal = self.config.pluginmanager.get_plugin("terminalreporter")
+            if isinstance(terminal, TerminalReporter) and terminal.verbosity >= 0:
+                terminal.write_line(
+                    f"Testmon: {len(self.collection)} tests collected across {self.numnodes} workers"
+                )
+        assert self.shared.session is not None
+        self.shared.session.testscollected = len(self.collection)
+        for node in self.nodes:
+            self._reschedule(node)
+
+    @override
+    def item_index(self, node: WorkerController, nodeid: str, /) -> int:
+        if self.shared is not None:
+            return self.local_indexes[node][nodeid]
+        return super().item_index(node, nodeid)
+
+    def can_run(self, node: WorkerController, scope: str) -> bool:
+        return self.shared is None or self.group_slots[scope] == self.shared.slot(node)
+
+    @override
+    def has_group_for(self, node: WorkerController, /) -> bool:
+        return any(self.can_run(node, scope) for scope, _ in self._unassigned)
+
+    @override
+    def remove_node(self, node: WorkerController) -> str | None:
+        if self.shared is not None:
+            _ = self.local_indexes.pop(node, None)
+            _ = self.registered_collections.pop(node, None)
+        return self._requeue_node(node, retry_crash=self.shared is None)
 
     def prepare_groups(self, groups: dict[str, deque[str]]) -> None:
         work = groups.items()
@@ -230,14 +377,25 @@ class LiveLoadFileScheduling(IncrementalLoadFileScheduling):
         self._unassigned.extend(work)
         self.plan_ahead()
 
-    def take_group(self) -> tuple[str, deque[str]]:
+    def take_group(
+        self, node: WorkerController | None = None
+    ) -> tuple[str, deque[str]] | None:
         busy = self.results.busy_scopes()
-        if busy:
-            for index, group in enumerate(self._unassigned):
-                if group[0] not in busy:
-                    del self._unassigned[index]
-                    return group
-        return super().take_group()
+        first = None
+        for index, group in enumerate(self._unassigned):
+            scope, _ = group
+            if node is not None and not self.can_run(node, scope):
+                continue
+            if first is None:
+                first = index
+            if scope not in busy:
+                first = index
+                break
+        if first is None:
+            return None
+        group = self._unassigned[first]
+        del self._unassigned[first]
+        return group
 
     def plan_ahead(self) -> None:
         remainders = (cases for _, cases in self._remainder.values())

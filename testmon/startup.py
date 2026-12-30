@@ -77,7 +77,7 @@ class Startup:
         self.progress(name)
 
     @contextmanager
-    def rpc(self, method, headers):
+    def rpc(self, method, headers, request_bytes):
         from opentelemetry.trace import SpanKind, set_span_in_context
         from opentelemetry.trace.propagation.tracecontext import (
             TraceContextTextMapPropagator,
@@ -88,7 +88,11 @@ class Startup:
             "testmon.rpc",
             context=set_span_in_context(parent) if parent else None,
             kind=SpanKind.CLIENT,
-            attributes={**self.attributes, "rpc.method": method},
+            attributes={
+                **self.attributes,
+                "rpc.method": method,
+                "http.request.body.size": request_bytes,
+            },
             record_exception=False,
         ):
             carrier = headers.copy()

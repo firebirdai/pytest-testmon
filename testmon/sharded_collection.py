@@ -1,13 +1,14 @@
 """Collect each file on its assigned xdist worker while keeping pytest discovery."""
 
 from collections import defaultdict, deque
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache
 from hashlib import sha256
 import os
 from pathlib import Path
 from statistics import median
 from threading import Thread
+from typing import TYPE_CHECKING, TypedDict, final
 
 import pytest
 from execnet import XSpec
@@ -16,12 +17,138 @@ from xdist.workermanage import WorkerController, parse_tx_spec_config
 
 from testmon.collection_contract import collect_contract, read_contract, write_contract
 
+if TYPE_CHECKING:
+    from testmon.testmon_core import TestmonData
+
 WORKER_PLAN = "testmon_collection_shard"
 SLOTS = pytest.StashKey[dict[int, tuple[object, int]]]()
 PLAN = pytest.StashKey[dict]()
 SESSION = pytest.StashKey[pytest.Session]()
 CANONICAL = pytest.StashKey[dict[str, str]]()
 CONTRACT_REPORT = "Testmon collection contract"
+SHARED_COLLECTION = "testmon-shared-collection"
+SHARED_PLAN = "testmon_shared_collection"
+
+
+class SharedAssignment(TypedDict):
+    slot: int
+    width: int
+    owners: dict[str, int]
+
+
+def can_share_collection(config: pytest.Config) -> bool:
+    paths = [
+        (config.invocation_params.dir / argument).resolve() for argument in config.args
+    ]
+    specs = [XSpec(spec) for spec in parse_tx_spec_config(config)]
+    return (
+        len(specs) > 1
+        and all(
+            spec.popen and not (spec.via or spec.python or spec.chdir) for spec in specs
+        )
+        and all(
+            path.is_dir() and path.is_relative_to(config.rootpath) for path in paths
+        )
+        and not config.getoption("pyargs", default=False)
+        and not config.getoption("lf", default=False)
+        and not config.getoption("keepduplicates", default=False)
+    )
+
+
+@final
+class SharedCollection:
+    """Distribute ordinary pytest discovery by file and keep a slot on replacement."""
+
+    def __init__(
+        self,
+        config: pytest.Config,
+        data: "TestmonData",
+        weights: Callable[[], dict[str, float]],
+        *,
+        whole_project: bool,
+        continue_after_collection_error: bool,
+    ) -> None:
+        self.data = data
+        self.weights = weights
+        self.whole_project = whole_project
+        self.continue_after_collection_error = continue_after_collection_error
+        self.width = len(parse_tx_spec_config(config))
+        self.slots: dict[int, tuple[XSpec, int]] = {}
+        self.raw_by_slot: dict[int, list[str]] = {}
+        self.owners: dict[str, int] | None = None
+        self.failed = False
+        self.session: pytest.Session | None = None
+
+    def pytest_sessionstart(self, session: pytest.Session) -> None:
+        self.session = session
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_configure_node(self, node: WorkerController) -> None:
+        spec = node.gateway.spec
+        _, slot = self.slots.setdefault(id(spec), (spec, len(self.slots)))
+        if self.owners is None:
+            self.owners = weighted_owners(self.weights(), self.width)
+        assignment: SharedAssignment = {
+            "slot": slot,
+            "width": self.width,
+            "owners": self.owners,
+        }
+        node.workerinput[SHARED_PLAN] = assignment
+        node.workerinput["testmon_report_collected"] = True
+
+    def slot(self, node: WorkerController) -> int:
+        return self.slots[id(node.gateway.spec)][1]
+
+    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        self.failed |= report.failed
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node: WorkerController, error: object | None) -> None:
+        if error is None:
+            names = node.workeroutput.get("testmon_collected")
+            if names is not None:
+                self.raw_by_slot[self.slot(node)] = names
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_handlecrashitem(self, crashitem: str, report: pytest.TestReport) -> None:
+        records, dependencies = self.data.get_tests_fingerprints(
+            {crashitem: {}}, {crashitem: {report.when: report}}
+        )
+        self.data.save_test_execution_file_fps(records, dependencies)
+
+    def remember_runnable(self, cases: Sequence[str]) -> None:
+        if not self.failed:
+            self.data.sync_db_fs_tests(retain=set(cases), complete=False)
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_sessionfinish(self) -> None:
+        if self.failed or len(self.raw_by_slot) != self.width:
+            return
+        self.data.sync_db_fs_tests(
+            retain={case for shard in self.raw_by_slot.values() for case in shard},
+            whole_project=self.whole_project,
+        )
+
+
+@final
+class SharedCollectionWorker:
+    def __init__(self, assignment: SharedAssignment) -> None:
+        self.assignment = assignment
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_ignore_collect(
+        self, collection_path: Path, config: pytest.Config
+    ) -> bool | None:
+        if (
+            not collection_path.is_relative_to(config.rootpath)
+            or not collection_path.is_file()
+        ):
+            return None
+        path = collection_path.relative_to(config.rootpath).as_posix()
+        slot = self.assignment["owners"].get(path)
+        if slot is None:
+            slot = default_owner(path, self.assignment["width"])
+        return True if slot != self.assignment["slot"] else None
 
 
 class CollectionSafety:
@@ -36,7 +163,7 @@ class CollectionSafety:
         )
 
 
-def weighted_owners(durations: dict, width: int) -> dict[str, int]:
+def weighted_owners(durations: Mapping[str, float], width: int) -> dict[str, int]:
     weights = defaultdict(float)
     for case, seconds in durations.items():
         if "::" in case:

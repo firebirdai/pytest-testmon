@@ -39,6 +39,19 @@ it start with a different unassigned file. Each file keeps its worker affinity.
 If every file has a peer hint, or the server can't provide one, dispatch
 continues. Skipping a test still requires matching completed evidence.
 
+A required v2 call allows 60 seconds to connect and five minutes per
+response read. Optional work hints and live lookups use a separate
+three-second connection. Final confirmation of reused results uses the
+required call budget. A slow write is never retried automatically.
+For result uploads, Testmon splits large batches before transmission,
+targeting 4 MiB per request and keeping each test and its dependencies
+together. One large result may exceed the target but must fit the server's
+64 MiB request limit. The client reports encoded bytes in the
+`http.request.body.size` span attribute.
+
+The controller uses the test names returned at selection when registering
+new cases, avoiding a second historical lookup after collection.
+
 #### Trace a slow pytest startup
 
 Install `pytest-testmon[telemetry]` on the controller. The plugin uses
@@ -158,10 +171,56 @@ worker, and runs ready work without waiting for another session. Reuse does
 not require a runner profile or a second collection. An explicit full run
 continues to execute all selected pytest items. Tests restored by collection
 hooks and tests carrying `# testmon: always-run` execute even when a result
-matches. Observed checkout file reads and directory listings enter the graph. The
-session identifies Python and its installed dependencies. An observed
-subprocess, connection, or other external read leaves the result incomplete
-for reuse.
+matches. Observed checkout file reads and directory listings enter the graph.
+An observed subprocess, connection, or untracked external read during
+execution leaves the result incomplete for reuse.
+
+Workers release coverage and import data after xdist sends each report.
+If a shared fixture is still open, the controller writes the waiting result
+to a compressed temporary file. It reads results back in batches after
+teardown and closes the file when the backlog drains or pytest exits.
+The controller uses an unnamed SQLite scratch file so it can recycle space
+for each released record. Only the server stores reusable history.
+
+In ordinary live v2 sessions, Python and the pytest runner and plugin
+versions identify the environment. Testmon tracks application packages as
+inputs to the tests that use them. The controller hashes the resolved
+top-level package, including native extensions and data files, and includes
+the versions of its declared dependencies. It also checks for missing
+optional imports. An explicit `--testmon-env` still separates histories, so
+use a stable value across compatible installations. Sessions without live
+capture keep the installed-package list in their environment key.
+
+Testmon follows imports in covered code, including shared fixtures and
+literal calls to `import_module`. A dynamic import with an unresolved name
+prevents reuse. Use `# testmon: always-run` for tests that depend on custom
+loaders, undeclared dependencies accessed only inside third-party code, or
+external state read by native code. Workers must use the controller's
+installation.
+
+For live v2 sessions over directories with local xdist workers, Testmon assigns each file to
+one worker for collection and execution. It combines the workers' collections
+before scheduling tests. A replacement worker recollects its predecessor's
+files and finishes the remaining tests. Pytest retains the worker crash in its
+results. Collection hooks see the files assigned to their worker. Targeted
+file or test invocations keep standard xdist collection.
+
+Package inputs include imports referenced by collection hooks in the test
+module and its ancestor conftest files. For example, changing an installed
+list used by `pytest_generate_tests` can introduce a new failing case.
+The new input policy starts a fresh history once because old observations
+lack these edges. Later library upgrades use the recorded dependencies.
+
+A complete collection stores a digest of each test file and its discovered
+test IDs in the project's existing session attributes. Later checkouts can
+skip importing the file when the digest matches, the dependency graph is
+unchanged and every known case is stable. A new file still goes through
+pytest. Missing discovery metadata causes collection. A concurrent writer
+can replace the latest digest and cost a later run a cache hit.
+
+A shared fixture can keep a result pending until its finalizer runs. The
+controller shares identical dependency records, releases finalizer inputs
+when no test needs them and publishes at most 250 results per batch.
 
 The controller confirms results skipped through the live lookup before
 reporting success. Testmon records passes for reuse once pytest has reported

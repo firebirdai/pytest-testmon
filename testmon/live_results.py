@@ -1,8 +1,11 @@
 """Reuse completed observations during ordinary xdist dispatch."""
 
+import json
 import logging
+import sqlite3
+import zlib
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from itertools import islice
 from pathlib import Path
 from threading import Condition, Thread
@@ -11,10 +14,12 @@ from typing import TypedDict
 
 import pytest
 
+from testmon.common import DepsNOutcomes
 from testmon.file_inputs import input_identity, is_explicit_input
 from testmon.process_code import read_source_sha
 from testmon.runtime_inputs import test_requires_execution
-from testmon.v2_session import SessionError, V2Session
+from testmon.testmon_core import TEST_BATCH_SIZE
+from testmon.v2_session import SessionError, V2Session, result_batches
 
 LOG = logging.getLogger(__name__)
 LOOKUP_SIZE = 128
@@ -96,6 +101,7 @@ class LiveResults:
         root: Path,
         reuse_veto: Callable[[str], bool],
     ):
+        self.controller = session
         self.session = session.separate_connection(LOOKUP_TIMEOUT)
         self.execution = execution
         self.root = root.resolve()
@@ -229,13 +235,19 @@ class LiveResults:
             with self.changed:
                 self.changed.wait_for(lambda: self.closed, delay)
 
-    @pytest.hookimpl(tryfirst=True)
-    def pytest_sessionfinish(self, session):
+    def close(self) -> None:
+        if self.closed:
+            return
         with self.changed:
             self.closed = True
             self.changed.notify()
         if self.started:
             self.reader.join()
+        self.session.close()
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_sessionfinish(self, session):
+        self.close()
         valid = set()
         try:
             if not self.used:
@@ -244,7 +256,10 @@ class LiveResults:
             identities: dict[str, str | None] = {}
             if session.exitstatus == pytest.ExitCode.OK:
                 while batch := list(islice(names, LOOKUP_SIZE)):
-                    valid.update(self.read(batch, identities))
+                    response = self.controller.live_test_inputs(self.execution, batch)
+                    valid.update(
+                        matching_results(response, batch, self.root, identities)
+                    )
                 if invalidated := self.used.difference(valid):
                     LOG.error(
                         "Could not confirm %d reused Testmon results", len(invalidated)
@@ -259,7 +274,6 @@ class LiveResults:
                 len(self.used),
                 len(valid),
             )
-            self.session.close()
 
 
 class CompletedObservations:
@@ -272,66 +286,133 @@ class CompletedObservations:
         self.safe_phases: dict[str, dict[str, bool]] = {}
         self.pending = {}
         self.closing_inputs = {}
+        self.closed_outside_teardown: set[str] = set()
         self.closers: dict[str, set[str]] = defaultdict(set)
         self.waiters: dict[str, set[str]] = defaultdict(set)
+        self._spool = None
+
+    def close(self) -> None:
+        if self._spool is not None:
+            self._spool.close()
+            self._spool = None
 
     def record(self, report: pytest.TestReport) -> None:
         xfail = hasattr(report, "wasxfail")
         passed = report.passed and not xfail
         if required := getattr(report, "testmon_required_fixtures", ()):
             self.fixtures.setdefault(report.nodeid, set()).update(required)
+            # A closer's fingerprints may arrive before its users' in the same batch.
+            for fixture in required:
+                self.waiters[fixture].add(report.nodeid)
         phases = self.safe_phases.setdefault(report.nodeid, {})
         phases[report.when] = phases.get(report.when, True) and passed
         for fixture in getattr(report, "testmon_closed_fixtures", ()):
+            if fixture not in self.waiters:
+                continue
             # A skipped setup can still have finalized the previous parameter cleanly.
             self.closed[fixture] = (report.nodeid, not report.failed and not xfail)
             self.closers[report.nodeid].add(fixture)
+            if report.when != "teardown":
+                self.closed_outside_teardown.add(report.nodeid)
+
+    def _write(self, record: DepsNOutcomes) -> int:
+        if self._spool is None:
+            # An unnamed scratch file recycles deleted pages while a session fixture stays open.
+            self._spool = sqlite3.connect("")
+            self._spool.execute("CREATE TABLE pending (payload BLOB NOT NULL)")
+        data = zlib.compress(json.dumps(record, separators=(",", ":")).encode(), 1)
+        key = self._spool.execute("INSERT INTO pending VALUES (?)", (data,)).lastrowid
+        assert key is not None
+        return key
+
+    def _read(self, location: int) -> DepsNOutcomes:
+        assert self._spool is not None
+        row = self._spool.execute(
+            "SELECT payload FROM pending WHERE rowid = ?", (location,)
+        ).fetchone()
+        return json.loads(zlib.decompress(row[0]))
+
+    def _discard(self, location: int) -> None:
+        assert self._spool is not None
+        self._spool.execute("DELETE FROM pending WHERE rowid = ?", (location,))
+
+    def _release(self, name, fixtures):
+        for fixture in fixtures:
+            users = self.waiters[fixture]
+            users.remove(name)
+            if users:
+                continue
+            del self.waiters[fixture]
+            if closure := self.closed.pop(fixture, None):
+                closer, _ = closure
+                self.closers[closer].remove(fixture)
+                if not self.closers[closer]:
+                    del self.closers[closer]
+                    if closer in self.closing_inputs:
+                        self._discard(self.closing_inputs.pop(closer))
+                    self.closed_outside_teardown.discard(closer)
+
+    def accept_batches(self, fingerprints, teardowns=None):
+        """One session finalizer may release thousands of results at once."""
+        ready = self._ready(fingerprints, teardowns)
+        yield from result_batches(ready, limit=TEST_BATCH_SIZE)
 
     def accept(self, fingerprints):
-        ready = {}
+        return dict(self._ready(fingerprints))
+
+    def _ready(
+        self, fingerprints, teardowns=None
+    ) -> Iterator[tuple[str, DepsNOutcomes]]:
         recheck = set()
         for name, record in fingerprints.items():
-            if closing := self.closers.pop(name, None):
-                self.closing_inputs[name] = record["deps"]
-                for fixture in closing:
-                    recheck.update(self.waiters.pop(fixture, ()))
             phases = self.safe_phases.pop(name, {})
             fixtures = self.fixtures.pop(name, set())
             complete = bool(record["deps"]) and all(
                 dep["fsha"] for dep in record["deps"]
             )
-            if (
+            passed = (
                 complete
                 and (self.restored is None or not self.restored(name))
                 and all(phases.get(phase) for phase in ("setup", "call", "teardown"))
-            ):
-                if fixtures:
-                    self.pending[name] = (record, fixtures)
-                    recheck.add(name)
-                    for fixture in fixtures:
-                        closure = self.closed.get(fixture)
-                        if closure is None or closure[0] not in self.closing_inputs:
-                            self.waiters[fixture].add(name)
+            )
+            closing = self.closers.get(name)
+            if closing:
+                # Parameter switches can close fixtures during setup. Keep the full graph then.
+                if (
+                    teardowns
+                    and name in teardowns
+                    and name not in self.closed_outside_teardown
+                ):
+                    self.closing_inputs[name] = self._write(teardowns[name])
                 else:
-                    ready[name] = dict(record, completed=True)
+                    self.closing_inputs[name] = self._write(record)
+                for fixture in closing:
+                    recheck.update(self.waiters[fixture])
+            if passed and fixtures:
+                self.pending[name] = (self._write(record), fixtures)
+                recheck.add(name)
             else:
-                ready[name] = record
+                self._release(name, fixtures)
+                if passed:
+                    record = record.copy()
+                    record["completed"] = True
+                yield name, record
         for name in recheck:
             if name not in self.pending:
                 continue
-            record, required = self.pending[name]
-            if not required.issubset(self.closed):
+            location, required = self.pending[name]
+            if not all(fixture in self.closed for fixture in required):
                 continue
+            record = self._read(location)
             closures = [self.closed[fixture] for fixture in required]
             if not all(passed for _, passed in closures):
                 # The fixture made this result unusable, including for frozen selection.
-                del self.pending[name]
-                ready[name] = dict(record, failed=True)
+                result = record.copy()
+                result["failed"] = True
             elif all(closer in self.closing_inputs for closer, _ in closures):
-                del self.pending[name]
                 dependencies = list(record["deps"])
                 for closer in {closer for closer, _ in closures}:
-                    dependencies.extend(self.closing_inputs[closer])
+                    dependencies.extend(self._read(self.closing_inputs[closer])["deps"])
                 # More than one identity on a path is ambiguous, so do not publish a pass.
                 by_file = {}
                 for dep in dependencies:
@@ -339,7 +420,8 @@ class CompletedObservations:
                     if not dep["fsha"] or (
                         key in by_file and by_file[key]["fsha"] != dep["fsha"]
                     ):
-                        ready[name] = dict(record, deps=dependencies)
+                        result = record.copy()
+                        result["deps"] = dependencies
                         break
                     if key in by_file:
                         dep = dict(
@@ -351,7 +433,14 @@ class CompletedObservations:
                         )
                     by_file[key] = dep
                 else:
-                    ready[name] = dict(
-                        record, completed=True, deps=list(by_file.values())
-                    )
-        return ready
+                    result = record.copy()
+                    result["completed"] = True
+                    result["deps"] = list(by_file.values())
+            else:
+                continue
+            self._discard(location)
+            del self.pending[name]
+            self._release(name, required)
+            yield name, result
+        if not self.pending and not self.closing_inputs:
+            self.close()

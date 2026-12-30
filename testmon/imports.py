@@ -103,7 +103,7 @@ class ImportGraph:
     def _index_modules(self):
         self._names = {}
         self._files = {}
-        for name, module in list(sys.modules.items()):
+        for name, module in sys.modules.copy().items():
             filename = getattr(module, "__file__", None)
             if not filename or not filename.endswith(".py"):
                 continue
