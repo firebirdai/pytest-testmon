@@ -239,3 +239,37 @@ def test_discovery_input_change_exposes_an_added_parameter(pytester, v2_run):
     run().assert_outcomes(passed=0)
     counts.write_text("2")
     run().assert_outcomes(passed=1, failed=1)
+
+
+def test_worker_releases_sent_coverage_even_if_pytest_keeps_the_report(
+    pytester, v2_run
+):
+    pytester.makeconftest("""
+        from pathlib import Path
+        import pytest
+
+        retained = []
+
+        @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+        def pytest_runtest_logreport(report):
+            yield
+            if report.when == "teardown" and getattr(report, "nodes_files_lines", None):
+                retained.append(report)
+
+        def pytest_sessionfinish(session):
+            if hasattr(session.config, "workerinput") and retained:
+                fields = ("nodes_files_lines", "nodes_imports", "module_index", "testmon_teardowns")
+                pending = [key for report in retained for key in fields if getattr(report, key, None)]
+                Path("retained.txt").write_text(",".join(pending))
+        """)
+    pytester.makepyfile(test_a="def test_value(): pass")
+    run, calls = v2_run
+    result = run()
+    result.assert_outcomes(passed=1)
+    assert (pytester.path / "retained.txt").read_text() == ""
+    assert any(
+        record.get("completed")
+        for call in calls
+        if call["method"] == "insert_test_file_fps"
+        for record in call["params"][0].values()
+    )

@@ -612,6 +612,7 @@ class TestmonCollect:
         self.shared_fixture_inputs: dict[object, dict[str, str | None]] = {}
         self.shared_fixture_coverage: dict[object, dict[str, set[int]]] = {}
 
+        self._worker_reports: list[pytest.TestReport] = []
         self.pending_phases = defaultdict(dict)
         self.raw_test_names = []
         self.cov_plugin = cov_plugin
@@ -680,6 +681,13 @@ class TestmonCollect:
                 self.testmon.discard_current()
         finally:
             active_files.reset(token)
+            # xdist and all logreport wrappers have finished, but terminal stats keep the reports.
+            for report in self._worker_reports:
+                report.__dict__.pop("nodes_files_lines", None)
+                report.__dict__.pop("nodes_imports", None)
+                report.__dict__.pop("module_index", None)
+                report.__dict__.pop("testmon_teardowns", None)
+            self._worker_reports.clear()
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_fixture_setup(self, fixturedef, request):
@@ -814,6 +822,8 @@ class TestmonCollect:
     @pytest.hookimpl(trylast=True)
     def pytest_runtest_logreport(self, report):
         if self._running_as == "worker":
+            if report.when == "teardown":
+                self._worker_reports.append(report)
             return
 
         # Workers flush independently and can run the same nodeid (--dist=each).
