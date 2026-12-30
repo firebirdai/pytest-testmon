@@ -158,10 +158,43 @@ worker, and runs ready work without waiting for another session. Reuse does
 not require a runner profile or a second collection. An explicit full run
 continues to execute all selected pytest items. Tests restored by collection
 hooks and tests carrying `# testmon: always-run` execute even when a result
-matches. Observed checkout file reads and directory listings enter the graph. The
-session identifies Python and its installed dependencies. An observed
-subprocess, connection, or other external read leaves the result incomplete
-for reuse.
+matches. Observed checkout file reads and directory listings enter the graph.
+An observed subprocess, connection, or untracked external read during
+execution leaves the result incomplete for reuse.
+
+In ordinary live v2 sessions, Python and the pytest runner and plugin
+versions identify the environment. Testmon tracks application packages as
+inputs to the tests that use them. The controller hashes the resolved
+top-level package, including native extensions and data files, and includes
+the versions of its declared dependencies. It also checks for missing
+optional imports. An explicit `--testmon-env` still separates histories, so
+use a stable value across compatible installations. Sessions without live
+capture keep the installed-package list in their environment key.
+
+Testmon follows imports in covered code, including shared fixtures and
+literal calls to `import_module`. A dynamic import with an unresolved name
+prevents reuse. Use `# testmon: always-run` for tests that depend on custom
+loaders, undeclared dependencies accessed only inside third-party code, or
+external state read by native code. Workers must use the controller's
+installation.
+
+For live v2 sessions over directories with local xdist workers, Testmon assigns each file to
+one worker for collection and execution. It combines the workers' collections
+before scheduling tests. A replacement worker recollects its predecessor's
+files and finishes the remaining tests. Pytest retains the worker crash in its
+results. Collection hooks see the files assigned to their worker. Targeted
+file or test invocations keep standard xdist collection.
+
+A complete collection stores a digest of each test file and its discovered
+test IDs in the project's existing session attributes. Later checkouts can
+skip importing the file when the digest matches, the dependency graph is
+unchanged and every known case is stable. A new file still goes through
+pytest. Missing discovery metadata causes collection. A concurrent writer
+can replace the latest digest and cost a later run a cache hit.
+
+A shared fixture can keep a result pending until its finalizer runs. The
+controller shares identical dependency records, releases finalizer inputs
+when no test needs them and publishes at most 250 results per batch.
 
 The controller confirms results skipped through the live lookup before
 reporting success. Testmon records passes for reuse once pytest has reported

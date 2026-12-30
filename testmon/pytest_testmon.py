@@ -22,6 +22,7 @@ from testmon.configure import TmConf
 
 from testmon.testmon_core import (
     FIXTURE_CONTEXT_PREFIX,
+    TEARDOWN_CONTEXT_PREFIX,
     TestmonCollector,
     eval_environment,
     TestmonData,
@@ -43,6 +44,7 @@ from testmon.file_inputs import (
     record_input,
 )
 from testmon.live_results import CompletedObservations, LiveResults
+from testmon.package_inputs import package_scope
 from testmon.proof_events import SharedFixtureReports
 from testmon.runtime_inputs import OPAQUE, enable_runtime_audit, test_requires_execution
 from testmon.stores import with_plain_dependencies
@@ -214,17 +216,16 @@ def init_testmon_data(config: Config, timing=None):
     )
     ignore_dependencies = config.getini("testmon_ignore_dependencies")
 
-    system_packages = get_system_packages(ignore=ignore_dependencies)
-
     url = config.getini("tmnet_url")
     configured_url = url
     transport = config.getoption("tmnet_transport")
-    if transport == "v2" and not config.testmon_config.tmnet:
+    options: TmConf = getattr(config, "testmon_config")
+    if transport == "v2" and not options.tmnet:
         raise pytest.UsageError("--tmnet-transport=v2 requires --tmnet")
     rpc_proxy = None
     connect = None
 
-    if config.testmon_config.tmnet or getattr(config, "tmnet", None):
+    if options.tmnet or getattr(config, "tmnet", None):
         rpc_proxy = getattr(config, "tmnet", None)
 
         if not url:
@@ -263,6 +264,11 @@ def init_testmon_data(config: Config, timing=None):
                         ),
                     )
 
+    session = rpc_proxy if isinstance(rpc_proxy, V2Session) else None
+    if live_controller_enabled(config, options.select, options.collect, session):
+        system_packages = package_scope(ignore_dependencies)
+    else:
+        system_packages = get_system_packages(ignore=ignore_dependencies)
     if timing:
         timing.phase("testmon.initialize")
     testmon_data: TestmonData = TestmonData.for_local_run(
@@ -280,7 +286,7 @@ def init_testmon_data(config: Config, timing=None):
     if timing:
         timing.selected(testmon_data)
     config.testmon_data = testmon_data
-    config.testmon_v2_session = rpc_proxy if isinstance(rpc_proxy, V2Session) else None
+    config.testmon_v2_session = session
 
 
 def explicit_files(config):
@@ -336,35 +342,84 @@ def can_prune_observations(config: Config) -> bool:
     )
 
 
-def register_plugins(config, should_select, should_collect, cov_plugin):
-    if should_select or should_collect:
-        config.pluginmanager.register(
-            TestmonSelect(
-                config,
-                config.testmon_data,
-                selection=getattr(config, "workerinput", {}).get("testmon_selection"),
-            ),
-            "TestmonSelect",
-        )
-
-    running_as = get_running_as(config)
-    live_worker = getattr(config, "workerinput", {}).get("testmon_live_results", False)
-    live_controller = (
+def live_controller_enabled(
+    config: Config,
+    should_select: bool,
+    should_collect: bool,
+    session: V2Session | None,
+) -> bool:
+    return (
         should_select
         and should_collect
-        and running_as == "controller"
+        and get_running_as(config) == "controller"
         and config.option.dist == "loadfile"
-        and config.testmon_v2_session is not None
+        and session is not None
         and not config.option.collectonly
         and not config.pluginmanager.hasplugin("testmon.sharded_collection")
         and not os.environ.get("TESTMON_V2_PROOF_MANIFEST")
         and not os.environ.get("TESTMON_V2_PROOF_REPAIR")
     )
+
+
+def register_plugins(config, should_select, should_collect, cov_plugin):
+    selector = None
+    if should_select or should_collect:
+        selector = TestmonSelect(
+            config,
+            config.testmon_data,
+            selection=getattr(config, "workerinput", {}).get("testmon_selection"),
+        )
+        config.pluginmanager.register(
+            selector,
+            "TestmonSelect",
+        )
+
+    running_as = get_running_as(config)
+    live_worker = getattr(config, "workerinput", {}).get("testmon_live_results", False)
+    live_controller = live_controller_enabled(
+        config, should_select, should_collect, config.testmon_v2_session
+    )
+    shared = False
     if live_worker:
         config.add_cleanup(enable_runtime_audit())
         config.pluginmanager.register(SharedFixtureReports())
+        from testmon.sharded_collection import SHARED_PLAN, SharedCollectionWorker
+
+        if SHARED_PLAN in config.workerinput:
+            config.pluginmanager.register(
+                SharedCollectionWorker(config.workerinput[SHARED_PLAN])
+            )
     if live_controller:
-        selector = config.pluginmanager.get_plugin("TestmonSelect")
+        from testmon.sharded_collection import (
+            SHARED_COLLECTION,
+            SharedCollection,
+            can_share_collection,
+        )
+
+        assert selector is not None
+        shared = can_share_collection(config)
+        if shared:
+
+            def weights() -> dict[str, float]:
+                return {
+                    case: duration
+                    for case, duration in selector.avg_durations.items()
+                    if home_file(case) not in selector.deselected_files
+                    and case not in selector.deselected_tests
+                }
+
+            config.pluginmanager.register(
+                SharedCollection(
+                    config,
+                    config.testmon_data,
+                    weights,
+                    whole_project=can_prune_observations(config),
+                    continue_after_collection_error=bool(
+                        config.option.continue_on_collection_errors
+                    ),
+                ),
+                SHARED_COLLECTION,
+            )
         config.pluginmanager.register(
             LiveResults(
                 config.testmon_v2_session,
@@ -394,7 +449,7 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
                 running_as=running_as,
                 live_worker=live_worker,
                 completed=CompletedObservations(selector.restored)
-                if live_controller
+                if live_controller and selector is not None
                 else None,
             ),
             "TestmonCollect",
@@ -404,7 +459,7 @@ def register_plugins(config, should_select, should_collect, cov_plugin):
             "testmon.sharded_collection"
         ) and not os.environ.get("TESTMON_V2_PROOF_REPAIR")
         config.pluginmanager.register(
-            TestmonXdistSync(sync=should_collect and not sharded)
+            TestmonXdistSync(sync=should_collect and not (sharded or shared))
         )
 
 
@@ -691,6 +746,24 @@ class TestmonCollect:
         self.shared_fixture_inputs.pop(fixturedef, None)
         self.shared_fixture_coverage.pop(fixturedef, None)
 
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_runtest_teardown(self, item):
+        scope = active_files.get()
+        if not self.live_worker or scope is None:
+            yield
+            return
+        root, enclosing = scope
+        observed = self.testmon.teardowns.setdefault(item.nodeid, {})
+        self.testmon.cov.switch_context(TEARDOWN_CONTEXT_PREFIX + item.nodeid)
+        token = active_files.set((root, observed))
+        try:
+            yield
+        finally:
+            active_files.reset(token)
+            self.testmon.cov.switch_context(item.nodeid)
+            for name, identity in observed.items():
+                record_input(enclosing, name, identity)
+
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(self, item, call):  # pylint: disable=unused-argument
         result = yield
@@ -716,9 +789,18 @@ class TestmonCollect:
             self.testmon.skipped_fixture_setups.add(item.nodeid)
         if call.when == "teardown":
             report = result.get_result()
+            # Reporting plugins can run after the verdict, even when this batch stays buffered.
+            if self.live_worker:
+                active_files.set(None)
             report.nodes_files_lines = self.testmon.get_batch_coverage_data()
             report.nodes_imports = self.testmon.nodes_imports(report.nodes_files_lines)
             report.module_index = self.testmon.module_index(report.nodes_files_lines)
+            if self.live_worker and report.nodes_files_lines:
+                teardowns, self.testmon.teardowns = self.testmon.teardowns, {}
+                report.testmon_teardowns = (
+                    teardowns,
+                    self.testmon.nodes_imports(teardowns),
+                )
             result.force_result(
                 report
             )  # under xdist, report is serialized on the worker and sent to the controller
@@ -740,20 +822,35 @@ class TestmonCollect:
             nodes = report.__dict__.pop("nodes_files_lines")
             imports = report.__dict__.pop("nodes_imports", None)
             index = report.__dict__.pop("module_index", None)
+            teardowns = report.__dict__.pop("testmon_teardowns", None)
             if nodes:
-                self._save_batch(worker, nodes, imports, index)
+                self._save_batch(worker, nodes, imports, index, teardowns)
 
-    def _save_batch(self, worker, nodes, imports, index):
+    def _save_batch(self, worker, nodes, imports, index, teardowns=None):
         pending = self.pending_phases[worker]
         executions, dependency_sets = self.testmon_data.get_tests_fingerprints(
             nodes, pending, imports, index
         )
         if self.completed is not None:
-            executions = self.completed.accept(
-                with_plain_dependencies(executions, dependency_sets)
-            )
-            dependency_sets = {}
-        if executions:
+            closing = {}
+            if teardowns:
+                lines, teardown_imports = teardowns
+                closing, sets = self.testmon_data.get_tests_fingerprints(
+                    {
+                        name: files
+                        for name, files in lines.items()
+                        if name in self.completed.closers
+                    },
+                    {},
+                    teardown_imports,
+                    index,
+                )
+                closing = with_plain_dependencies(closing, sets)
+            for batch in self.completed.accept_batches(
+                with_plain_dependencies(executions, dependency_sets), closing
+            ):
+                self.testmon_data.save_test_execution_file_fps(batch, {})
+        elif executions:
             self.testmon_data.save_test_execution_file_fps(executions, dependency_sets)
         for node in nodes:
             pending.pop(node, None)

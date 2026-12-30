@@ -624,6 +624,7 @@ name = "pytest-testmon"
 source = { editable = "." }
 dependencies = [
     { name = "coverage" },
+    { name = "packaging" },
     { name = "pytest" },
 ]
 
@@ -654,6 +655,7 @@ requires-dist = [
     { name = "coverage", specifier = ">=6,<8" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'telemetry'", specifier = ">=1.30,<2" },
     { name = "opentelemetry-sdk", marker = "extra == 'telemetry'", specifier = ">=1.30,<2" },
+    { name = "packaging", specifier = ">=20" },
     { name = "pytest", specifier = ">=5,<10" },
 ]
 provides-extras = ["telemetry"]

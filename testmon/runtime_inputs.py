@@ -17,6 +17,7 @@ from testmon.file_inputs import (
     record_directory_scan,
     record_input,
 )
+from testmon.package_inputs import PACKAGE_PREFIX
 
 OPAQUE = FILE_INPUT_PREFIX + "/"
 IMPORT_LOADERS = ("importlib._bootstrap_external", "_frozen_importlib_external")
@@ -61,6 +62,11 @@ def _pytest_discovery_scan(event: str) -> bool:
         return module == "_pytest.pathlib" and caller.f_code.co_name == "scandir"
     if module not in IMPORT_LOADERS or caller.f_code.co_name != "_fill_cache":
         return False
+    # FileFinder lists entire sys.path entries. The resolved import is the input.
+    entry = getattr(caller.f_locals.get("self"), "path", None)
+    scope = active_files.get()
+    if scope and entry in sys.path and not Path(entry).is_relative_to(scope[0]):
+        return True
     # Pytest's import of a test module can also trigger FileFinder's directory scan.
     while caller is not None and caller.f_code.co_name != "<module>":
         if (
@@ -72,7 +78,7 @@ def _pytest_discovery_scan(event: str) -> bool:
     return False
 
 
-def _python_source_loader_read() -> bool:
+def _python_source_loader_read(path: Path) -> bool:
     frame = currentframe()
     audit_frame = frame.f_back if frame is not None else None
     caller = audit_frame.f_back if audit_frame is not None else None
@@ -82,12 +88,22 @@ def _python_source_loader_read() -> bool:
         function = caller.f_code.co_name
         if module in IMPORT_LOADERS and function == "get_data":
             loader = caller.f_back
-            return (
-                collect_import_inputs.get() is not None
-                and loader is not None
-                and loader.f_code.co_name == "get_code"
-                and loader.f_globals.get("__name__") in IMPORT_LOADERS
-            )
+            if (
+                loader is None
+                or loader.f_code.co_name != "get_code"
+                or loader.f_globals.get("__name__") not in IMPORT_LOADERS
+            ):
+                return False
+            if collect_import_inputs.get() is not None:
+                return True
+            scope = active_files.get()
+            name = loader.f_locals.get("fullname")
+            if scope and isinstance(name, str) and not path.is_relative_to(scope[0]):
+                target = name.partition(".")[0]
+                if target not in sys.stdlib_module_names:
+                    record_input(scope[1], PACKAGE_PREFIX + target, None)
+                return True
+            return False
         if module == "_pytest.assertion.rewrite" and function == "_rewrite_test":
             return True
         if module == "testmon.process_code" and function == "read_bytes":
@@ -122,13 +138,13 @@ def audit(event: str, args: tuple[object, ...]) -> None:
         return
     path = Path(os.path.abspath(os.fsdecode(source)))
     if event == "open":
-        if path.suffix == ".pyc" or (
-            path.suffix == ".py" and _python_source_loader_read()
-        ):
+        if path.suffix in (".py", ".pyc") and _python_source_loader_read(path):
+            return
+        if path.suffix == ".pyc":
             return
     try:
         resolved = path.resolve()
-        # The session already keys on its Python and installed dependencies.
+        # The session keys on Python. Installed imports are fingerprinted separately.
         if any(resolved.is_relative_to(runtime) for runtime in RUNTIME_ROOTS):
             return
         if not resolved.is_relative_to(root) or not path.is_relative_to(root):

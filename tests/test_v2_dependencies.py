@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -6,6 +7,7 @@ from threading import Thread
 import pytest
 
 from testmon.db import DB
+from testmon.live_results import InputRow
 
 pytest_plugins = ("pytester",)
 
@@ -20,6 +22,8 @@ def v2_run(pytester, monkeypatch):
     monkeypatch.setenv("TMNET_API_KEY", "fixture-key")
 
     calls = []
+    live_inputs: Callable[[list[str]], list[InputRow]] | None = None
+    live_work: Callable[[list[str], list[str]], list[str]] | None = None
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -29,7 +33,11 @@ def v2_run(pytester, monkeypatch):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(payload)
             method = payload["method"]
-            if method in {"live_test_inputs", "live_work"}:
+            if method == "live_test_inputs" and live_inputs is not None:
+                result = live_inputs(payload["params"][1])
+            elif method == "live_work" and live_work is not None:
+                result = live_work(*payload["params"][1:])
+            elif method in {"live_test_inputs", "live_work"}:
                 result = []
             else:
                 with closing(DB(str(database))) as data:
@@ -50,9 +58,23 @@ def v2_run(pytester, monkeypatch):
         worker.start()
         url = f"http://127.0.0.1:{server.server_port}/"
 
-        def run():
+        def run(
+            *args,
+            lookup: Callable[[list[str]], list[InputRow]] | None = None,
+            announce: Callable[[list[str], list[str]], list[str]] | None = None,
+        ):
+            nonlocal live_inputs, live_work
+            live_inputs = lookup
+            live_work = announce
             return pytester.runpytest_subprocess(
-                "--tmnet", "-o", f"tmnet_url={url}", "-n", "2", "--dist", "loadfile"
+                "--tmnet",
+                "-o",
+                f"tmnet_url={url}",
+                "-n",
+                "2",
+                "--dist",
+                "loadfile",
+                *args,
             )
 
         try:
@@ -177,3 +199,42 @@ def test_fixture_pass_remains_reusable_when_next_parameter_skips_setup(
     repeat = run()
     assert repeat.ret == pytest.ExitCode.OK
     assert repeat.parseoutcomes().get("passed", 0) == 0
+
+
+def test_unchanged_discovery_is_reused_and_new_tests_are_found(pytester, v2_run):
+    run, _ = v2_run
+    marker = pytester.path.parent / (pytester.path.name + ".discovered")
+    source = f"""
+with open({str(marker)!r}, "a") as record:
+    record.write("collected\\n")
+def test_first(): pass
+"""
+    pytester.makepyfile(test_known=source)
+    run().assert_outcomes(passed=1)
+    assert marker.read_text().splitlines() == ["collected"]
+    run().assert_outcomes(passed=0)
+    assert marker.read_text().splitlines() == ["collected"]
+    pytester.makepyfile(test_known=source + "\ndef test_new(): assert False\n")
+    run().assert_outcomes(failed=1)
+    assert marker.read_text().splitlines() == ["collected", "collected"]
+
+
+def test_discovery_input_change_exposes_an_added_parameter(pytester, v2_run):
+    counts = pytester.path / "count.txt"
+    counts.write_text("1")
+    pytester.makepyfile(
+        test_dynamic="""
+        import pytest
+        from pathlib import Path
+
+        @pytest.mark.parametrize("n", range(int(Path("count.txt").read_text())))
+        def test_value(n):
+            assert n == 0
+        """
+    )
+    run, _ = v2_run
+
+    run().assert_outcomes(passed=1)
+    run().assert_outcomes(passed=0)
+    counts.write_text("2")
+    run().assert_outcomes(passed=1, failed=1)
