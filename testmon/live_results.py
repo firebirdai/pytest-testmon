@@ -99,6 +99,7 @@ class LiveResults:
         root: Path,
         reuse_veto: Callable[[str], bool],
     ):
+        self.controller = session
         self.session = session.separate_connection(LOOKUP_TIMEOUT)
         self.execution = execution
         self.root = root.resolve()
@@ -247,7 +248,10 @@ class LiveResults:
             identities: dict[str, str | None] = {}
             if session.exitstatus == pytest.ExitCode.OK:
                 while batch := list(islice(names, LOOKUP_SIZE)):
-                    valid.update(self.read(batch, identities))
+                    response = self.controller.live_test_inputs(self.execution, batch)
+                    valid.update(
+                        matching_results(response, batch, self.root, identities)
+                    )
                 if invalidated := self.used.difference(valid):
                     LOG.error(
                         "Could not confirm %d reused Testmon results", len(invalidated)

@@ -308,12 +308,15 @@ class CallsStore:  # pylint: disable=too-many-instance-attributes
                 with_plain_dependencies(tests, dependency_sets), self.exec_id
             )
 
+    def _stored_names(self):
+        return set(self.database.all_test_executions(self.exec_id))
+
     def _collected(self, files):
         """Record the tests that were found and are not known, so that they are affected
         until they run. Where the list of a file is whole, forget its other tests, and
         record that this version of the file was collected."""
         found = {name for names, _ in files.values() for name in names}
-        stored = set(self.database.all_test_executions(self.exec_id))
+        stored = self._stored_names()
         collections = {name for name in stored if collected_file(name) is not None}
         known = stored - collections
         records = {**not_run_yet(found - known), **self._collections(files)}
@@ -376,6 +379,22 @@ class SessionCallsStore(CallsStore):
 
     discovery: dict[str, str] | None = None
     discovery_key: str = ""
+    known_names: set[str] | None = None
+
+    def _stored_names(self):
+        if self.known_names is None:
+            return super()._stored_names()
+        return self.known_names
+
+    def _collected(self, files):
+        # Collection may outlive the HTTP keep-alive. Reconnect before sending any write.
+        self.database.close()
+        super()._collected(files)
+        if self.known_names is not None:
+            # A partial report and the final union can overlap. Register each case once.
+            self.known_names.update(
+                name for names, _ in files.values() for name in names
+            )
 
     def _digest(self, path, names):
         if self.source_tree is None:
@@ -388,6 +407,8 @@ class SessionCallsStore(CallsStore):
 
     def plan(self, question):
         plan = super().plan(question)
+        # V2 selection already read this execution's immutable view of prior results.
+        self.known_names = set(plan.stable or ()).union(plan.tests)
         if not question.environment[2].startswith(PACKAGE_POLICY):
             return plan
         # The existing server attribute is scoped to the project. Each environment

@@ -4,6 +4,7 @@ import json
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from time import sleep
 
 import pytest
 
@@ -13,7 +14,14 @@ pytest_plugins = ("pytester",)
 
 
 @contextmanager
-def session_server(status, reply, *, disconnect_first=False):
+def session_server(
+    status,
+    reply,
+    *,
+    disconnect_first=False,
+    timeout: float = 2,
+    read_timeout: float | None = None,
+):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -36,7 +44,10 @@ def session_server(status, reply, *, disconnect_first=False):
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         transport = V2Session(
-            f"http://127.0.0.1:{server.server_port}/", "fixture-key", 2
+            f"http://127.0.0.1:{server.server_port}/",
+            "fixture-key",
+            timeout,
+            read_timeout=read_timeout,
         )
         try:
             yield transport, calls
@@ -217,3 +228,13 @@ def test_ordinary_v2_xdist_uses_a_result_that_arrives_after_workers_start(
         if payload["method"] == "insert_test_file_fps"
         for case in payload["params"][0].values()
     )
+
+
+def test_required_response_can_outlive_the_connect_budget():
+    def reply(payload):
+        sleep(0.25)
+        return {"jsonrpc": "2.0", "id": payload["id"], "result": {"exec_id": 7}}
+
+    with session_server(200, reply, timeout=0.1, read_timeout=2) as (client, calls):
+        assert client.initiate_execution("ci", "", "3.11", {}) == {"exec_id": 7}
+        assert len(calls) == 1

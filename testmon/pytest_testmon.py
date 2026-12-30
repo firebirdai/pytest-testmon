@@ -48,7 +48,7 @@ from testmon.package_inputs import package_scope
 from testmon.proof_events import SharedFixtureReports
 from testmon.runtime_inputs import OPAQUE, enable_runtime_audit, test_requires_execution
 from testmon.stores import with_plain_dependencies
-from testmon.v2_session import V2Session
+from testmon.v2_session import RESPONSE_TIMEOUT, V2Session
 from testmon.common import get_logger, get_system_packages
 
 SURVEY_NOTIFICATION_INTERVAL = timedelta(days=28)
@@ -244,7 +244,13 @@ def init_testmon_data(config: Config, timing=None):
             if transport == "v2" or (
                 configured_url and configured_url.rstrip("/") != HOSTED_URL.rstrip("/")
             ):
-                rpc_proxy = V2Session(url, tmnet_api_key, REMOTE_TIMEOUT, timing=timing)
+                rpc_proxy = V2Session(
+                    url,
+                    tmnet_api_key,
+                    REMOTE_TIMEOUT,
+                    read_timeout=RESPONSE_TIMEOUT,
+                    timing=timing,
+                )
             else:
                 headers = [("x-api-key", tmnet_api_key.strip())]
                 rpc_proxy = xmlrpc.client.ServerProxy(

@@ -7,6 +7,9 @@ from contextlib import nullcontext
 from urllib.parse import urlsplit
 
 
+RESPONSE_TIMEOUT = 300
+
+
 class SessionError(RuntimeError):
     """A failed v2 session call. An explicit v2 run must report the failure."""
 
@@ -17,7 +20,16 @@ class V2Session:
     def use(self, capabilities):
         """Keep the JSON-RPC transport when a store opens its execution."""
 
-    def __init__(self, url: str, api_key: str, timeout: float, *, timing=None):
+    def __init__(
+        self,
+        url: str,
+        api_key: str,
+        timeout: float,
+        *,
+        read_timeout: float | None = None,
+        timing=None,
+    ):
+        self._read_timeout = timeout if read_timeout is None else read_timeout
         self._url = url
         self._timing = timing
         endpoint = urlsplit(url)
@@ -54,7 +66,12 @@ class V2Session:
             else nullcontext(self._headers)
         )
         with request as headers:
+            if self._connection.sock is not None:
+                self._connection.sock.settimeout(self._connection.timeout)
             self._connection.request("POST", self._path, body, headers)
+            # Allow a slow server to finish a required call without replaying it.
+            if self._connection.sock is not None:
+                self._connection.sock.settimeout(self._read_timeout)
             with self._connection.getresponse() as response:
                 payload = response.read()
                 if response.status != 200:

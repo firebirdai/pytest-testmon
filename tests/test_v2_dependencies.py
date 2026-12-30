@@ -202,7 +202,7 @@ def test_fixture_pass_remains_reusable_when_next_parameter_skips_setup(
 
 
 def test_unchanged_discovery_is_reused_and_new_tests_are_found(pytester, v2_run):
-    run, _ = v2_run
+    run, calls = v2_run
     marker = pytester.path.parent / (pytester.path.name + ".discovered")
     source = f"""
 with open({str(marker)!r}, "a") as record:
@@ -211,6 +211,7 @@ def test_first(): pass
 """
     pytester.makepyfile(test_known=source)
     run().assert_outcomes(passed=1)
+    assert sum(call["method"] == "all_test_executions" for call in calls) == 1
     assert marker.read_text().splitlines() == ["collected"]
     run().assert_outcomes(passed=0)
     assert marker.read_text().splitlines() == ["collected"]

@@ -39,6 +39,13 @@ it start with a different unassigned file. Each file keeps its worker affinity.
 If every file has a peer hint, or the server can't provide one, dispatch
 continues. Skipping a test still requires matching completed evidence.
 
+A required v2 call allows 60 seconds to connect and five minutes per
+response read. Optional work hints and live lookups use a separate
+three-second connection. Final confirmation of reused results uses the
+required call budget. A slow write is never retried automatically.
+The controller uses the test names returned at selection when registering
+new cases, avoiding a second historical lookup after collection.
+
 #### Trace a slow pytest startup
 
 Install `pytest-testmon[telemetry]` on the controller. The plugin uses
