@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 
 from testmon.package_inputs import PACKAGE_PREFIX, package_identity
 
@@ -95,7 +96,11 @@ def read_text(path: str | Path, *, encoding: str = "utf-8") -> str:
 
 
 DIRECTORY_INPUT_PREFIX = "@testmon-glob:"
+GIT_PATHS_INPUT_PREFIX = "@testmon-git-paths-v2:"
 CONTENTS_V1 = "contents-v1"
+_git_query: ContextVar[tuple[tuple[str, ...], str] | None] = ContextVar(
+    "testmon_git_query", default=None
+)
 
 
 def is_explicit_input(name: str) -> bool:
@@ -104,6 +109,7 @@ def is_explicit_input(name: str) -> bool:
             FILE_INPUT_PREFIX,
             LEGACY_FILE_INPUT_PREFIX,
             DIRECTORY_INPUT_PREFIX,
+            GIT_PATHS_INPUT_PREFIX,
             PACKAGE_PREFIX,
         )
     )
@@ -217,9 +223,91 @@ def _tracked_glob(
         record_input(observed, name, identity)
 
 
+def _git_tracked_names(
+    directory: Path, pathspecs: tuple[str, ...], *, record_observation: bool = False
+) -> bytes:
+    command = ("git", "-c", "core.fsmonitor=false", "ls-files", "-z", "--", *pathspecs)
+    cwd = os.fspath(directory)
+    token = _git_query.set((command, cwd) if record_observation else None)
+    try:
+        return subprocess.check_output(command, cwd=cwd, timeout=5)
+    finally:
+        _git_query.reset(token)
+
+
+def is_tracked_git_io(event: str, args: tuple[object, ...]) -> bool:
+    """Recognize only the explicit Git query and the stdout pipe it creates."""
+    query = _git_query.get()
+    if query is None:
+        return False
+    command, cwd = query
+    if event == "subprocess.Popen":
+        if os.name == "nt":
+            return args == (None, subprocess.list2cmdline(command), cwd, None)
+        return args == ("git", list(command), cwd, None)
+    if event != "open" or not isinstance(args[0], int):
+        return False
+    frame = currentframe()
+    audit = frame.f_back if frame is not None else None
+    caller = audit.f_back if audit is not None else None
+    del frame, audit
+    return (
+        caller is not None
+        and caller.f_globals.get("__name__") == "subprocess"
+        and caller.f_code.co_name == "__init__"
+        and caller.f_locals.get("args") == command
+        and caller.f_locals.get("cwd") == cwd
+        and caller.f_locals.get("stdout") == subprocess.PIPE
+        and caller.f_locals.get("c2pread") == args[0]
+    )
+
+
+def git_tracked_paths(directory: Path, *pathspecs: str) -> list[Path]:
+    """Read Git's matching tracked paths and record membership for selection."""
+    lexical = Path(os.path.abspath(directory))
+    scope = active_files.get()
+    name, identity = FILE_INPUT_PREFIX + "/", None
+    try:
+        raw = _git_tracked_names(
+            lexical, pathspecs, record_observation=scope is not None
+        )
+        if scope is not None:
+            root, _ = scope
+            if lexical.is_relative_to(root) and _inside(lexical, root):
+                fields = (lexical.relative_to(root).as_posix(), pathspecs)
+                name = GIT_PATHS_INPUT_PREFIX + json.dumps(
+                    fields, separators=(",", ":")
+                )
+                identity = _identity(raw)
+        return [directory / os.fsdecode(path) for path in raw.split(b"\0") if path]
+    finally:
+        if scope is not None:
+            record_input(scope[1], name, identity)
+
+
+def _git_paths_identity(root: Path, name: str) -> str | None:
+    try:
+        relative_name, pathspecs = json.loads(name.removeprefix(GIT_PATHS_INPUT_PREFIX))
+        relative = Path(relative_name)
+        directory = root / relative
+        if (
+            not isinstance(pathspecs, list)
+            or not all(isinstance(pattern, str) for pattern in pathspecs)
+            or relative.is_absolute()
+            or ".." in relative.parts
+            or not _inside(directory, root)
+        ):
+            return None
+        return _identity(_git_tracked_names(directory, tuple(pathspecs)))
+    except (ValueError, TypeError, OSError, subprocess.SubprocessError):
+        return None
+
+
 def input_identity(root: Path, name: str) -> str | None:
     if name.startswith(PACKAGE_PREFIX):
         return package_identity(name.removeprefix(PACKAGE_PREFIX))
+    if name.startswith(GIT_PATHS_INPUT_PREFIX):
+        return _git_paths_identity(root, name)
     if not name.startswith(DIRECTORY_INPUT_PREFIX):
         return file_identity(root, name)
     try:

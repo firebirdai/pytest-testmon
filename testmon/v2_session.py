@@ -1,14 +1,46 @@
 """The JSON-RPC session transport offered by Testmon's v2 API."""
 
-import http.client
 import json
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import nullcontext
 from typing import TypeVar
 from urllib.parse import urlsplit
 
+import urllib3
+from urllib3.util import Retry, Timeout
+
 
 RESPONSE_TIMEOUT = 300
+# Retry identical, execution-scoped result batches. The server deduplicates published events.
+REPLAYABLE = frozenset(
+    {
+        "fetch_unknown_files",
+        "determine_tests",
+        "filenames",
+        "all_test_executions",
+        "get_execution_results",
+        "fetch_attribute",
+        "fetch_saving_stats",
+        "live_test_inputs",
+        "insert_test_file_fps",
+        "finish_execution",
+    }
+)
+REQUIRED = Retry(
+    total=8,
+    read=2,
+    other=0,
+    redirect=0,
+    allowed_methods={"POST"},
+    status_forcelist=(408, 429, 500, 502, 503, 504),
+    backoff_factor=0.5,
+    backoff_jitter=0.5,
+    backoff_max=30,
+    retry_after_max=30,
+    raise_on_status=False,
+)
+CONNECT_ONLY = REQUIRED.new(read=0, status=0)
+
 UPLOAD_TARGET = 4 * 1024 * 1024
 MAX_REQUEST_BYTES = 64 * 1024 * 1024
 
@@ -65,23 +97,23 @@ class V2Session:
             or endpoint.fragment
         ):
             raise SessionError("Expected an HTTP(S) Testmon base URL")
-        factory = (
-            http.client.HTTPSConnection
-            if endpoint.scheme == "https"
-            else http.client.HTTPConnection
+        self._pool = urllib3.PoolManager(
+            timeout=Timeout(connect=timeout, read=self._read_timeout)
         )
-        self._connection = factory(endpoint.hostname, endpoint.port, timeout=timeout)
-        self._path = endpoint.path.rstrip("/") + "/v2/session"
+        self._optional = False
+        self._endpoint = url.rstrip("/") + "/v2/session"
         self._headers = {"content-type": "application/json", "x-api-key": api_key}
         self._sequence = 0
 
     def separate_connection(self, timeout: float) -> "V2Session":
-        return V2Session(
+        peer = V2Session(
             self._url, self._headers["x-api-key"], timeout, timing=self._timing
         )
+        peer._optional = True
+        return peer
 
     def close(self) -> None:
-        self._connection.close()
+        self._pool.clear()
 
     def _exchange(self, method: str, body: bytes) -> bytes:
         request = (
@@ -89,20 +121,21 @@ class V2Session:
             if self._timing
             else nullcontext(self._headers)
         )
+        retries = REQUIRED if method in REPLAYABLE else CONNECT_ONLY
         with request as headers:
-            if self._connection.sock is not None:
-                self._connection.sock.settimeout(self._connection.timeout)
-            self._connection.request("POST", self._path, body, headers)
-            # Allow a slow server to finish a required call without replaying it.
-            if self._connection.sock is not None:
-                self._connection.sock.settimeout(self._read_timeout)
-            with self._connection.getresponse() as response:
-                payload = response.read()
-                if response.status != 200:
-                    raise SessionError(
-                        f"Testmon v2 {method} returned HTTP {response.status}"
-                    )
-                return payload
+            response = self._pool.request(
+                "POST",
+                self._endpoint,
+                body=body,
+                headers=headers,
+                redirect=False,
+                retries=False if self._optional else retries,
+            )
+            if response.status != 200:
+                raise SessionError(
+                    f"Testmon v2 {method} returned HTTP {response.status}"
+                )
+            return response.data
 
     def __getattr__(self, method: str) -> Callable[..., object]:
         if method.startswith("_"):
@@ -138,16 +171,9 @@ class V2Session:
                     f"Testmon v2 {method} exceeds the server's 64 MiB request limit"
                 )
             try:
-                try:
-                    payload = self._exchange(method, body)
-                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                    if method != "all_test_executions":
-                        raise
-                    # Collection can outlive the gateway's idle connection.
-                    self.close()
-                    payload = self._exchange(method, body)
+                payload = self._exchange(method, body)
                 decoded: object = json.loads(payload)
-            except (OSError, http.client.HTTPException, ValueError) as exc:
+            except (OSError, urllib3.exceptions.HTTPError, ValueError) as exc:
                 self.close()
                 raise SessionError(f"Testmon v2 {method} could not complete") from exc
             if (

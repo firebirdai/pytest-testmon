@@ -32,7 +32,7 @@ def session_server(
                 self.close_connection = True
                 return
             body = json.dumps(reply(payload)).encode()
-            self.send_response(status)
+            self.send_response(status(len(calls)) if callable(status) else status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -79,6 +79,7 @@ def test_explicit_v2_writes_and_reads_sessions_through_the_same_route():
     ("status", "reply", "message"),
     [
         (403, {}, "returned HTTP 403"),
+        (400, {}, "returned HTTP 400"),
         (
             200,
             {"jsonrpc": "2.0", "id": "wrong", "result": {}},
@@ -114,14 +115,47 @@ def test_reconnects_when_reading_a_frozen_execution_after_a_disconnect():
     ]
 
 
-def test_does_not_replay_an_upload_after_a_disconnect():
-    with session_server(200, lambda _: {}, disconnect_first=True) as (client, calls):
-        with pytest.raises(
-            SessionError, match="insert_test_file_fps could not complete"
-        ):
-            client.insert_test_file_fps({"case": {}}, 3)
+def test_lost_upload_reply_replays_the_identical_result():
+    def reply(payload):
+        return {"jsonrpc": "2.0", "id": payload["id"], "result": None}
 
-    assert [payload["method"] for _, _, payload in calls] == ["insert_test_file_fps"]
+    with session_server(200, reply, disconnect_first=True) as (client, calls):
+        client.insert_test_file_fps({"case": {"completed": True}}, 3)
+    assert len(calls) == 2
+    assert calls[0] == calls[1]
+
+
+def test_lost_registration_reply_does_not_start_another_execution():
+    with session_server(200, lambda _: {}, disconnect_first=True) as (client, calls):
+        with pytest.raises(SessionError, match="initiate_execution could not complete"):
+            client.initiate_execution("ci", "", "3.11", {})
+    assert len(calls) == 1
+
+
+def test_busy_server_recovers_during_a_result_upload(monkeypatch):
+    def reply(payload):
+        return {"jsonrpc": "2.0", "id": payload["id"], "result": None}
+
+    # Exercise a mixed outage longer than the observed eleven seconds.
+    waits = []
+    monkeypatch.setattr("urllib3.util.retry.time.sleep", waits.append)
+    statuses = iter([503, 502, 503, 504, 503, 200])
+    with session_server(lambda _: next(statuses), reply) as (client, calls):
+        client.insert_test_file_fps({"case": {"duration": 1.0}}, 3)
+    assert len(calls) == 6
+    assert all(call == calls[0] for call in calls)
+    assert sum(waits) >= 15
+
+
+def test_peer_advice_does_not_hold_dispatch_during_an_outage():
+    with session_server(503, lambda _: {}) as (client, calls):
+        peer = client.separate_connection(3)
+        try:
+            with pytest.raises(SessionError, match="returned HTTP 503"):
+                peer.live_work(3, [], [])
+        finally:
+            peer.close()
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("forced", [None, "restored", "directive"])
