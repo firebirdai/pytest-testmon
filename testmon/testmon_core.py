@@ -47,6 +47,7 @@ from testmon.process_code import (
 from testmon.imports import ImportGraph, NameGraph
 from testmon.package_inputs import PACKAGE_POLICY, PACKAGE_PREFIX, imports_by_checksum
 from testmon.file_inputs import (
+    FILE_INPUT_PREFIX,
     FileInputs,
     input_checksums,
     input_identity,
@@ -390,6 +391,7 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
         self.names = NameGraph(self.source_tree)
         self.package_tracking = False
         self.package_imports: dict[str, dict[int, set[str]]] = {}
+        self.collection_hooks: dict[str, tuple[int, ...]] = {}
 
     @classmethod
     def for_local_run(  # pylint: disable=too-many-arguments
@@ -633,6 +635,10 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
                     loaded_packages.add(filename.removeprefix(PACKAGE_PREFIX))
                     continue
                 if is_explicit_input(filename):
+                    if self.package_tracking and filename.startswith(FILE_INPUT_PREFIX):
+                        path = filename.removeprefix(FILE_INPUT_PREFIX)
+                        if path == "conftest.py" or path.endswith("/conftest.py"):
+                            self._depend_on_collection(checksums, path)
                     explicit.append(
                         {
                             "filename": filename,
@@ -653,6 +659,7 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
                 if module:
                     self._depend(checksums, filename, module.around)
             if self.package_tracking:
+                self._depend_on_collection(checksums, home_file(context))
                 packages = self._packages_for(checksums) | loaded_packages
                 for package in sorted(packages):
                     target = package.removeprefix("?")
@@ -691,6 +698,28 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
             deps_n_outcomes["forced"] = self.is_stable(context)
             test_executions_fingerprints[context] = deps_n_outcomes
         return test_executions_fingerprints, dict(sets_by_key.values())
+
+    def _depend_on_collection(self, checksums: dict[str, set[int]], path: str) -> None:
+        # Collection hooks run before coverage starts for any individual test.
+        if path not in self.collection_hooks:
+            module = self.source_tree.get_file(path)
+            self.collection_hooks[path] = (
+                tuple(
+                    block.index
+                    for block in module.blocks
+                    if block.name.startswith(("pytest_collect", "pytest_pycollect"))
+                    or block.name
+                    in {
+                        "pytest_generate_tests",
+                        "pytest_ignore_collect",
+                        "pytest_make_parametrize_id",
+                    }
+                )
+                if isinstance(module, Module)
+                else ()
+            )
+        if hooks := self.collection_hooks[path]:
+            self._depend(checksums, path, hooks)
 
     def _packages_for(self, checksums: dict[str, set[int]]) -> set[str]:
         """Follow imports only in the blocks reached by this test, including shared fixtures."""

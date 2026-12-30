@@ -1,4 +1,5 @@
 import json
+import os
 from collections.abc import Callable
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -287,3 +288,23 @@ def test_worker_releases_sent_coverage_even_if_pytest_keeps_the_report(
         if call["method"] == "insert_test_file_fps"
         for record in call["params"][0].values()
     )
+
+
+def test_installed_package_changes_collection_in_conftest(
+    pytester, monkeypatch, tmp_path_factory, v2_run
+):
+    site = tmp_path_factory.mktemp("collection-site-packages")
+    monkeypatch.setenv("PYTHONPATH", str(site), prepend=os.pathsep)
+    package = site / "collected_cases.py"
+    package.write_text("CASES = [0]\n")
+    pytester.makeconftest("""
+        from collected_cases import CASES
+
+        def pytest_generate_tests(metafunc):
+            metafunc.parametrize("n", CASES)
+    """)
+    pytester.makepyfile(test_numbers="def test_n(n): assert n == 0")
+    run, _ = v2_run
+    run().assert_outcomes(passed=1)
+    package.write_text("CASES = [0, 1]\n")
+    run().assert_outcomes(failed=1, passed=1)

@@ -205,6 +205,12 @@ files and finishes the remaining tests. Pytest retains the worker crash in its
 results. Collection hooks see the files assigned to their worker. Targeted
 file or test invocations keep standard xdist collection.
 
+Package inputs include imports referenced by collection hooks in the test
+module and its ancestor conftest files. For example, changing an installed
+list used by `pytest_generate_tests` can introduce a new failing case.
+The new input policy starts a fresh history once because old observations
+lack these edges. Later library upgrades use the recorded dependencies.
+
 A complete collection stores a digest of each test file and its discovered
 test IDs in the project's existing session attributes. Later checkouts can
 skip importing the file when the digest matches, the dependency graph is

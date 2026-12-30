@@ -16,7 +16,8 @@ from packaging.requirements import Requirement
 from testmon.process_code import GLOBAL, Module
 
 PACKAGE_PREFIX = "@testmon-package-v1:"
-PACKAGE_POLICY = "testmon-package-inputs-v1:"
+# Earlier observations omitted imports used only during collection.
+PACKAGE_POLICY = "testmon-package-inputs-v2:"
 
 
 def imports_by_checksum(module: Module) -> dict[int, set[str]]:
