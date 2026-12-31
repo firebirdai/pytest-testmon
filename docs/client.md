@@ -18,6 +18,8 @@ Pinning sends only the nodes the server lacks; on a checkout the server has most
 
 - A peer imports only the files it runs.
 - A peer starts with the environment the launcher started with.
+- Pinning asks in full pages: a request for each few hundred nodes, not one for each folder.
+- A file of sixty tests run a second time runs none: every answer the server names is read.
 - Two peers never both start a file while another file is unstarted.
 - A file already answered is imported by nobody.
 - A peer that dies loses only its current batch; another peer picks it up after the lease expires.

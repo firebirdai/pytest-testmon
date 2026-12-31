@@ -211,3 +211,28 @@ def test_a_peer_starts_with_the_environment_the_launcher_started_with(checkout):
     assert checkout.run(*PEERS) == (0, 1), checkout.output
 
     assert checkout.run(*PEERS) == (0, 0), checkout.output
+
+
+def test_pinning_asks_in_full_pages_a_request_for_each_few_hundred_nodes_not_one_for_each_folder(
+    checkout,
+):
+    for number in range(400):
+        checkout.write(f"data/{number % 40}/{number}.txt", f"{number}\n")
+    suite(checkout, 1)
+
+    assert checkout.run() == (0, 1), checkout.output
+
+    exchanges = [path for _, path, _, _ in checkout.service.seen if "exchanges" in path]
+    assert len(exchanges) < 40, len(exchanges)
+
+
+def test_a_file_of_sixty_tests_run_a_second_time_runs_none_every_answer_the_server_names_is_read(
+    checkout,
+):
+    checkout.write(
+        "test_many.py",
+        "".join(f"def test_{n}():\n    record()\n\n\n" for n in range(60)),
+    )
+    assert checkout.run() == (0, 60), checkout.output
+
+    assert checkout.run() == (0, 0), checkout.output

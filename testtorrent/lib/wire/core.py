@@ -9,6 +9,7 @@ from uuid import uuid4
 from testtorrent.lib.graph import Node, canonical
 
 LIMIT = 500
+PAGE = 1000  # the most changes or items the server takes or gives at once
 
 
 class Unavailable(Exception):
@@ -62,34 +63,61 @@ class Run:
     def cancel(self) -> None:
         self.request("DELETE", "")
 
+    def exchange(self, roots, want=(), objects=(), cursor=None):
+        """One page of an exchange: the server's default page holds fifty changes."""
+        body = {
+            "roots": roots,
+            "have": [],
+            "want": list(want),
+            "objects": list(objects),
+            "limit": PAGE,
+        }
+        if cursor:
+            body["cursor"] = cursor
+        return self.request("POST", "/exchanges", body)
+
+    def lacked(self, roots: list[str]) -> list[str]:
+        """Every node the server lacks under ``roots``, through every page."""
+        need, cursor = [], None
+        while True:
+            reply = self.exchange(roots, cursor=cursor)
+            need += [c["id"] for c in reply["changes"]["data"] if c["type"] == "need"]
+            cursor = reply["changes"]["meta"]["nextCursor"]
+            if not cursor:
+                if not need and not reply["complete"]:
+                    raise Refused(422, "the server names nothing it lacks")
+                return need
+
     def send(self, roots: list[str], nodes: dict[str, Node]) -> None:
         """Offer these names and send only what the server says it lacks."""
-        need: list[str] = []
-        while True:
-            body = {
-                "roots": roots,
-                "have": [],
-                "want": [],
-                "objects": [nodes[name].wire() for name in need[:LIMIT]],
-            }
-            reply = self.request("POST", "/exchanges", body)
-            if reply["complete"]:
-                return
-            need = [c["id"] for c in reply["changes"]["data"] if c["type"] == "need"]
-            if missing := [name for name in need if name not in nodes]:
-                raise Refused(422, f"the server lacks {missing[0]}")
+        sent: set[str] = set()
+        while pending := dict.fromkeys(self.lacked(roots)):
+            while pending:
+                # One reply page holds each object's receipt and each child it lacks.
+                batch, room = [], PAGE
+                for name in pending:
+                    if name not in nodes:
+                        raise Refused(422, f"the server lacks {name}")
+                    room -= 1 + len(nodes[name].edges)
+                    if batch and room < 0:
+                        break
+                    batch.append(name)
+                for name in batch:
+                    del pending[name]
+                sent.update(batch)
+                # Without the roots the server looks no further than these objects.
+                reply = self.exchange([], objects=[nodes[n].wire() for n in batch])
+                pending |= dict.fromkeys(
+                    change["id"]
+                    for change in reply["changes"]["data"]
+                    if change["type"] == "need" and change["id"] not in sent
+                )
 
     def fetch(self, root: str, names: list[str]) -> dict[str, Node]:
         found: dict[str, Node] = {}
         names = list(dict.fromkeys(names))
         for start in range(0, len(names), LIMIT):
-            body = {
-                "roots": [root],
-                "have": [],
-                "want": names[start : start + LIMIT],
-                "objects": [],
-            }
-            reply = self.request("POST", "/exchanges", body)
+            reply = self.exchange([root], want=names[start : start + LIMIT])
             for change in reply["changes"]["data"]:
                 if change["type"] == "object":
                     node = change["node"]
