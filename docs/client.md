@@ -12,6 +12,10 @@ A peer claims a file by starting whatever is open in it: its discovery question 
 
 A start takes a moment to reach the others. Two peers that pick the same file within that moment both run it, and the first answer wins.
 
+The launcher pins the checkout's inputs once. A peer process is handed the pinned input and builds nothing: it opens its own run on it, and before its first test sends only what its own files read.
+
+Pinning sends only the nodes the server lacks; on a checkout the server has mostly seen, that is the changed files.
+
 - A peer imports only the files it runs.
 - Two peers never both start a file while another file is unstarted.
 - A file already answered is imported by nobody.

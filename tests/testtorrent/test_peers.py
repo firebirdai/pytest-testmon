@@ -130,3 +130,60 @@ def test_peer_memory_does_not_grow_with_the_size_of_the_suite(
     large = largest_peer(64, "large")
     unit = 1 if sys.platform == "darwin" else 1024
     assert (large - small) * unit < 20 << 20, (small, large)
+
+
+def test_a_peer_process_is_handed_the_launchers_pinned_input_and_builds_nothing(
+    checkout, imported, monkeypatch, tmp_path
+):
+    """Before its first test a peer sends only what its own files read."""
+    built = tmp_path / "built"
+    monkeypatch.setenv("BUILT", str(built))
+    checkout.write(
+        "conftest.py",
+        """
+        import os
+
+        from testtorrent.lib.fingerprint import Checkout
+
+        original = Checkout.input
+
+
+        def counted(self, into):
+            with open(os.environ["BUILT"], "a") as log:
+                log.write("built\\n")
+            return original(self, into)
+
+
+        Checkout.input = counted
+        """,
+    )
+    suite(checkout, 2)
+
+    assert checkout.run(*PEERS) == (0, 2), checkout.output
+
+    # Once, in the launcher; no peer builds it again.
+    assert built.read_text() == "built\n"
+    assert "not shared" not in checkout.output, checkout.output
+    assert checkout.run(*PEERS) == (0, 0), checkout.output
+
+
+def test_pinning_sends_only_the_nodes_the_server_lacks_on_a_seen_checkout_the_changed_files(
+    checkout,
+):
+    suite(checkout, 2)
+    checkout.write("unread.txt", "first\n")
+    assert checkout.run(*PEERS) == (0, 2), checkout.output
+    handle, sent = checkout.service.handle, set()
+
+    def recording(method, parts, body):
+        for entry in body.get("objects", []) if parts[1:] == ["exchanges"] else []:
+            if entry["node"]["kind"] == "input":
+                sent.add(entry["node"]["value"]["slot"])
+        return handle(method, parts, body)
+
+    checkout.service.handle = recording
+    checkout.write("unread.txt", "second\n")
+
+    assert checkout.run(*PEERS) == (0, 0), checkout.output
+
+    assert sent == {"file:unread.txt"}

@@ -18,10 +18,12 @@ Client:
 
 | Operation | Reads | Memory |
 |---|---|---|
-| Launcher | The plan's open files | The open file list and N process handles |
-| Peer process | One batch of files | One batch |
+| Launcher | The checkout once, to pin it; the plan's open files | The pinned nodes while sending them, then the open file list and N process handles |
+| Peer process | One batch of files and what they read; the rest of the checkout by the pinned name | One batch |
 | Fingerprint | The reads of the running test | One test |
 | Publish | One batch of results | One batch |
+
+Pinning sends only the nodes the server lacks; on a checkout the server has mostly seen, that is the changed files.
 
 ## Known defects against this table
 

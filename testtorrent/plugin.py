@@ -16,6 +16,11 @@ from testtorrent.lib.fingerprint import Checkout, Recorder
 from testtorrent.lib.graph import group
 from testtorrent.lib.wire import Run, View
 
+# As the job started the process, before a conftest sets anything.
+STARTED = dict(os.environ)
+# How a launcher hands its pinned input to the peers it starts.
+PINNED = "TESTTORRENT_INPUT"
+
 
 def pytest_addoption(parser):
     options = parser.getgroup("testtorrent")
@@ -34,7 +39,7 @@ class Session:
     def __init__(self, config, warn):
         self.config = config
         self.root = config.rootpath.resolve()
-        self.checkout = Checkout(self.root)
+        self.checkout = Checkout(self.root, STARTED)
         run = Run(
             config.getini("testtorrent_url"),
             os.environ.get("TESTTORRENT_API_KEY", ""),
@@ -51,16 +56,16 @@ class Session:
         files = map(self.name, test_files(self.config))
         tops = {file: declare(file) for file in files}
         nodes: dict = {}
-        root = self.checkout.input(nodes)
+        root = os.environ.get(PINNED) or self.checkout.input(nodes).id
         goals = group("goals", {f: n.id for f, n in tops.items()}, nodes)
         nodes |= {node.id: node for node in tops.values()}
         environment = f"{sys.platform}-{platform.machine()}-{platform.python_version()}"
         run = self.publisher.run
 
         def send():
-            run.open(root.id, goals.id, environment)
-            run.send([root.id, goals.id], nodes)
-            view = View(run, root.id, tops, declare_test)
+            run.open(root, goals.id, environment)
+            run.send([root, goals.id], nodes)
+            view = View(run, root, tops, declare_test)
             view.refresh()
             return view
 
@@ -281,6 +286,8 @@ def pytest_cmdline_main(config):
     session = Session(config, print)
     session.open()
     board = session.view and Board(session.view, session.name)
+    if session.view:
+        os.environ[PINNED] = session.view.root
     try:
         return run_peers(config, board)
     finally:

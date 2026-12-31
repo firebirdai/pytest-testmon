@@ -18,7 +18,7 @@ from testtorrent.lib.graph import Node, group
 
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 # Set by pytest and pytest-xdist for their own processes, never by the job.
-RUNNER = ("PYTEST_CURRENT_TEST", "PYTEST_XDIST_")
+RUNNER = ("PYTEST_CURRENT_TEST", "PYTEST_XDIST_", "TESTTORRENT_")
 
 
 def input_node(slot: str, data: bytes | None) -> Node:
@@ -56,14 +56,13 @@ def config_keys(path: str, data: bytes) -> dict:
 
 
 class Checkout:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, environment: dict[str, str]):
         self.root = Path(root).resolve()
         self.files: dict[str, dict[str, Node]] = {}
-        self.listings: dict[str, Node] = {}
         # As the run opened it: what a test sets later is not an input.
         self.environment = {
             name: value
-            for name, value in os.environ.items()
+            for name, value in environment.items()
             if not name.startswith(RUNNER)
         }
 
@@ -115,47 +114,56 @@ class Checkout:
         )
         return input_node("env:installed-packages", "\n".join(installed).encode())
 
+    @cached_property
+    def variables(self) -> Node:
+        """What witnesses that a variable is not set."""
+        return input_node("env:", "\0".join(sorted(self.environment)).encode())
+
+    @cached_property
+    def folders(self) -> dict[str, dict[str, str | None]]:
+        """Each folder's entries by role; a file's entry is its name."""
+        found: dict[str, dict[str, str | None]] = {"": {}}
+        for name in self.names():
+            path = ""
+            *parents, leaf = name.split("/")
+            for parent in parents:
+                found[path][f"d:{parent}"] = None
+                path = f"{path}{parent}/"
+                found.setdefault(path, {})
+            found[path][f"f:{leaf}"] = name
+        return found
+
+    def listing(self, folder: str) -> Node:
+        entries = "\0".join(sorted(self.folders[folder]))
+        return input_node(f"dir:{folder}", entries.encode())
+
     def input(self, into: dict[str, Node]) -> Node:
         """The root of everything a question about this checkout may name."""
-        tree: dict = {}
-        for name in self.names():
-            *folders, leaf = name.split("/")
-            at = tree
-            for folder in folders:
-                at = at.setdefault(f"d:{folder}", {})
-            at[f"f:{leaf}"] = name
 
-        def build(entries: dict, path: str) -> str:
+        def build(path: str) -> str:
             members = {}
-            for role, entry in entries.items():
-                if isinstance(entry, dict):
-                    members[role] = build(entry, f"{path}{role[2:]}/")
+            for role, name in self.folders[path].items():
+                if name is None:
+                    members[role] = build(f"{path}{role[2:]}/")
                     continue
-                parts = self.parts(entry)
+                parts = self.parts(name)
                 into.update({node.id: node for node in parts.values()})
-                members[role] = group(
-                    "file", {k: n.id for k, n in parts.items()}, into
-                ).id
-            listing = input_node(f"dir:{path}", "\0".join(sorted(entries)).encode())
-            into[listing.id] = self.listings[path] = listing
+                slots = {slot: node.id for slot, node in parts.items()}
+                members[role] = group("file", slots, into).id
+            listing = self.listing(path)
+            into[listing.id] = listing
             members["listing"] = listing.id
             return group("directory", members, into).id
 
-        root = build(tree, "")
+        root = build("")
         env = {
             f"env:{k}": input_node(f"env:{k}", v.encode())
             for k, v in self.environment.items()
         }
-        env[self.packages.value["slot"]] = self.packages
-        # What witnesses that a variable is not set.
-        names = "\0".join(sorted(self.environment))
-        self.variables = input_node("env:", names.encode())
-        env["env:"] = self.variables
+        env |= {"env:": self.variables, self.packages.value["slot"]: self.packages}
         into.update({node.id: node for node in env.values()})
-        members = {
-            "tree": root,
-            "env": group("env", {k: n.id for k, n in env.items()}, into).id,
-        }
+        slots = {slot: node.id for slot, node in env.items()}
+        members = {"tree": root, "env": group("env", slots, into).id}
         return group("input", members, into)
 
     def read(self, slot: str) -> tuple[Node, Node | None]:
@@ -167,7 +175,9 @@ class Checkout:
                 return input_node(slot, None), self.variables
             return input_node(slot, value.encode()), None
         if kind == "dir":
-            return self.listings.get(rest) or input_node(slot, None), None
+            path = rest if rest == "" or rest.endswith("/") else f"{rest}/"
+            found = self.listing(path) if path in self.folders else None
+            return found or input_node(slot, None), None
         name = rest.partition("#")[0]
         node = self.parts(name).get(slot) or input_node(slot, None)
         if node.value["presence"] == "present":
@@ -176,6 +186,6 @@ class Checkout:
         if whole.value["presence"] == "present":
             return node, whole
         folder = name.rpartition("/")[0]
-        while folder and f"{folder}/" not in self.listings:
+        while folder and f"{folder}/" not in self.folders:
             folder = folder.rpartition("/")[0]
-        return node, self.listings.get(f"{folder}/" if folder else "")
+        return node, self.listing(f"{folder}/" if folder else "")
