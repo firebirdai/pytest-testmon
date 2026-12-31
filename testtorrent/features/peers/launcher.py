@@ -149,7 +149,7 @@ class Launcher:
 def run_peers(config, board=None) -> int:
     """Run the command's test files as peers and return the worst exit code."""
     count = config.option.testtorrent_peers
-    command = [sys.executable, "-m", "pytest", *peer_arguments(config)]
+    command = [sys.executable, "-m", "pytest", "--testtorrent", *peer_arguments(config)]
     with tempfile.TemporaryDirectory(prefix="testtorrent-peers-") as temporary:
         picker = Picker(test_files(config), config.option.testtorrent_batch, board)
         launcher = Launcher(command, picker, Path(temporary))

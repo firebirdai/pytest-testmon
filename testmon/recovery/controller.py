@@ -31,10 +31,6 @@ class Recovery:
         self.run = None
         return True
 
-    def answered_files(self) -> set[str]:
-        """The files that have nothing left to run, as the plan stands now."""
-        return set(self._prune()) if self.reuses else set()
-
     def _prune(self) -> dict[str, tuple[str, ...]]:
         """The files with nothing to run, each with what stands in for it.
 

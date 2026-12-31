@@ -59,5 +59,5 @@ Records what a piece of code read while it ran: files opened, modules imported, 
 - What was read becomes the inputs of the question. An edit to something not read does not change the question.
 
 Reads and holds: the reads of the test now running. Sent with its result, then dropped.
-Solution: Python's audit hook (PEP 578) for file and import events, `sys.monitoring` (PEP 669) for functions.
-Not yet: tracing makes collecting the full Service Platform suite take 335 s against 43 s without it.
+Solution: Python's audit hook (PEP 578) for file and import events. coverage.py for which functions and lines ran: it is the standard tool, it works on Python 3.11, which Service Platform runs, and it uses `sys.monitoring` by itself on 3.12 and later. We write no tracer of our own.
+Cost: tracing the collection of the full Service Platform suite takes about 335 s against 43 s untraced. That is paid once per changed file and shared as a discovery answer, never once per worker or per run.

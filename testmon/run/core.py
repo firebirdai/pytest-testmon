@@ -90,10 +90,6 @@ class ProofRun(PlanManifests):
                     return [node, *below]
         return []
 
-    def read_objects(self, addresses: Iterable[str]) -> dict[str, Node]:
-        """The nodes at these addresses, from the service where not held."""
-        return self._read_objects(addresses)
-
     def _read_objects(self, addresses: Iterable[str]) -> dict[str, Node]:
         remaining = tuple(dict.fromkeys(addresses))
         result = {}

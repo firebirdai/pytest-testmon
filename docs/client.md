@@ -37,6 +37,7 @@ Notes what each test reads while it runs, using `lib/fingerprint`.
 
 - A test that read one config key is not rerun when a sibling key changes.
 - A test that took the other branch reports the newly read things with its result.
+- Something a test looked for and did not find is part of what it read.
 
 Holds: the reads of the test now running.
 
@@ -44,6 +45,7 @@ Holds: the reads of the test now running.
 
 Sends each result as it happens, using `lib/wire`.
 
+- Only a question the plan lists is started, and any other test runs unshared.
 - A test finishes: its result is sent and the worker keeps nothing about it.
 - The server restarts mid-run: the same numbered batch is resent and the run completes.
 - The server is down for the whole run: every test runs, failures are shown, and the run says it was not shared.
@@ -57,3 +59,4 @@ Makes `pytest -n N` share results through pytest-xdist's scheduler hook. Kept fo
 - A peer's answer for a test still in the controller's queue removes it; it is never sent to a worker.
 - A peer's answer for a test already on a worker changes nothing; it runs and its result is reported.
 - No worker is idle while an open test is unstarted.
+- The variables the runner sets for its workers are no part of what a test read.

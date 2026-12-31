@@ -20,6 +20,7 @@ from testmon.graph import Node
 class GraphService:
     def __init__(self):
         self.lock = RLock()
+        self.requests = Counter()
         self.nodes = {}
         self._reachable = {}
         self._planned = {}
@@ -167,6 +168,8 @@ class GraphService:
         self.server.server_close()
 
     def handle(self, method, parts, body):
+        if len(parts) > 1:
+            self.requests[parts[1]] += 1
         run_id = parts[0]
         route = parts[1] if len(parts) > 1 else ""
         if not route:
@@ -301,7 +304,8 @@ class GraphService:
                 yield role, target
 
     def pins(self, pinned, question, dependencies):
-        witnesses = dict(self.nodes[dependencies].edges) if dependencies else {}
+        # As the service does: a large dependencies group is split into pages.
+        witnesses = dict(self.leaves(dependencies)) if dependencies else {}
 
         def holds(target):
             consumed = self.nodes[target]

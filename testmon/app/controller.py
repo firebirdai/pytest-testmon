@@ -48,8 +48,6 @@ class GraphController(Discovery, Scheduling, EvidenceRecording, Recovery):
         if unowned := unowned_environment()[0]:
             self.environment_identity["environmentFiles"] = unowned
         self.run: ProofRun | None = None
-        # A launcher collects nothing, so it starts nothing when its run opens.
-        self.collects = True
         # Paths collected as stand-ins, their items, and reused tests left unproven.
         self.unimported_cases: dict[str, tuple[str, ...]] = {}
         self.stand_ins: set[str] = set()
@@ -179,7 +177,7 @@ class GraphController(Discovery, Scheduling, EvidenceRecording, Recovery):
         self.discovery_attempts = self.run.reserve(
             declaration
             for path, declaration in self.run.discoveries.items()
-            if path not in pruned and self.collects
+            if path not in pruned
         )
         self.pruned = pruned
         self.unimported_cases = self._unimportable(pruned)

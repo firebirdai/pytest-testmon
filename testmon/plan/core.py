@@ -195,13 +195,6 @@ class Plan:
             heappush(self._expiry, (finish, question))
             self._hint_sequence += 1
 
-    def under_way(self, question: str) -> bool:
-        """Whether a peer has started this question and may still answer it."""
-        with self._lock:
-            self._expire_activity(time())
-            fragment = self.fragments.get(question, {})
-            return question in self._activity or bool(fragment.get("active"))
-
     def _expire_activity(self, now: float) -> None:
         while self._expiry and self._expiry[0][0] <= now:
             expiry, question = heappop(self._expiry)

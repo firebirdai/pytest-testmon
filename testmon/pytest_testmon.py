@@ -44,7 +44,6 @@ from testmon.consumption import enable_runtime_audit
 from testmon.http import session as http_session
 from testmon.http import ApiSession
 from testmon.common import get_logger, get_system_packages
-from testmon.features.peers import Board, run_peers
 
 SURVEY_NOTIFICATION_INTERVAL = timedelta(days=28)
 HOSTED_URL = "https://api1.testmon.net/"
@@ -64,49 +63,7 @@ def pytest_load_initial_conftests(early_config):
         early_config.add_cleanup(recorder.restore)
 
 
-@pytest.hookimpl(tryfirst=True)
-def pytest_cmdline_main(config):
-    """With peers asked for, this process only launches them and runs no test."""
-    if getattr(config.option, "testtorrent_peers", None):
-        return _launch_peers(config)
-    return None
-
-
-def _launch_peers(config) -> int:
-    """Open the launcher's own run, to read the plan the peers share."""
-    config._do_configure()
-    try:
-        controller = config.pluginmanager.get_plugin("testmon-graph-controller")
-        if controller is None:
-            return run_peers(config)
-        controller.collects = False
-        controller.pytest_sessionstart(None)
-        if controller.run is None:
-            return run_peers(config)
-        board = Board(controller)
-        try:
-            return run_peers(config, board)
-        finally:
-            board.close()
-    finally:
-        config._ensure_unconfigure()
-
-
 def pytest_addoption(parser):
-    peers = parser.getgroup("testtorrent")
-    peers.addoption(
-        "--testtorrent-peers",
-        type=int,
-        metavar="N",
-        help="Run the suite as N peer processes, each taking batches of test files.",
-    )
-    peers.addoption(
-        "--testtorrent-batch",
-        type=int,
-        default=20,
-        metavar="FILES",
-        help="Test files one peer process runs before it ends (default: 20).",
-    )
     group = parser.getgroup(
         "automatically select tests affected by changes (pytest-testmon)"
     )

@@ -1,0 +1,91 @@
+"""The behaviours of ``features/publish``, named by their sentences in docs/client.md."""
+
+
+def two_tests(checkout):
+    checkout.write(
+        "test_two.py",
+        """
+        def test_a():
+            record()
+
+
+        def test_b():
+            record()
+        """,
+    )
+
+
+def test_a_test_finishes_its_result_is_sent_and_the_worker_keeps_nothing_about_it(
+    checkout,
+):
+    checkout.write(
+        "conftest.py",
+        """
+        import gc
+
+        import pytest
+
+
+        @pytest.hookimpl(trylast=True)
+        def pytest_runtest_logfinish(nodeid):
+            plugin = next(
+                p for p in gc.get_objects() if type(p).__name__ == "Publisher"
+            )
+            assert not plugin.holding, plugin.holding
+        """,
+    )
+    two_tests(checkout)
+
+    assert checkout.run() == (0, 2), checkout.output
+    batches = checkout.service.requests["observations"]
+    assert batches == 3, batches  # discovery, then one for each test
+
+
+def test_the_server_restarts_mid_run_the_same_numbered_batch_is_resent_and_the_run_completes(
+    checkout,
+):
+    two_tests(checkout)
+    checkout.service.outage = ("observations", 2, 503)
+    checkout.service.recovers_after = 2
+
+    assert checkout.run() == (0, 2), checkout.output
+
+    assert "not shared" not in checkout.output
+    assert checkout.run() == (0, 0), checkout.output
+
+
+def test_the_server_is_down_for_the_whole_run_every_test_runs_failures_are_shown_and_the_run_says_it_was_not_shared(
+    checkout,
+):
+    checkout.write("test_bad.py", "def test_bad():\n    record()\n    assert 0\n")
+    two_tests(checkout)
+    checkout.service.close()
+
+    assert checkout.run() == (1, 3), checkout.output
+
+    assert "not shared" in checkout.output
+    assert "test_bad" in checkout.output
+
+
+def test_only_a_question_the_plan_lists_is_started_and_any_other_test_runs_unshared(
+    checkout,
+):
+    # An ignored file is no part of the run's input, so the discovery is refused.
+    checkout.write(".gitignore", "__pycache__/\nlocal.txt\n")
+    checkout.write("local.txt", "mine\n")
+    checkout.write(
+        "test_local.py",
+        """
+        from pathlib import Path
+
+        VALUE = Path("local.txt").read_text()
+
+
+        def test_local():
+            record()
+        """,
+    )
+
+    assert checkout.run() == (0, 1), checkout.output
+    assert "404" not in checkout.output, checkout.output
+    assert checkout.run() == (0, 1), checkout.output
