@@ -28,6 +28,9 @@ class GraphService:
         self.decisions = {}
         self.generation = 0
         self.reservations = []
+        # Who started each question, and the streams already told of it.
+        self.hints = {}
+        self.told = set()
         self.verifies_groups = True
         self.refuses_completion = False
         # How many completions to refuse before accepting.
@@ -79,7 +82,9 @@ class GraphService:
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
                     with service.lock:
-                        event = service.news(parts[2]).encode()
+                        event = (
+                            service.activity(parts[2]) + service.news(parts[2])
+                        ).encode()
                     self.send_header("Content-Length", str(len(event)))
                     self.end_headers()
                     self.wfile.write(event)
@@ -166,6 +171,8 @@ class GraphService:
         route = parts[1] if len(parts) > 1 else ""
         if not route:
             if method == "DELETE":
+                for runs in self.hints.values():
+                    runs.discard(run_id)
                 return 200, {}
             self.runs[run_id] = {**body, "declared": set()}
             return 200, {"run": run_id, "input": body["input"], "state": "syncing"}
@@ -394,6 +401,8 @@ class GraphService:
                 if output.object["value"].get("type") == "question-group":
                     goals = output.object["value"]["digest"]
                     wanted.extend(target for _, target in self.leaves(goals))
+            if state in {"discover", "runnable"} and self.peer_started(run_id, bound):
+                fragment["active"] = True
             fragments.append(
                 {"type": "upsert", "question": bound, "fragment": fragment}
             )
@@ -407,6 +416,23 @@ class GraphService:
             },
             "changes": page(fragments),
         }
+
+    def peer_started(self, run_id, question):
+        return bool(self.hints.get(question, set()) - {run_id})
+
+    def activity(self, run_id):
+        events = []
+        for question in self.hints:
+            if (run_id, question) in self.told:
+                continue
+            if self.peer_started(run_id, question):
+                self.told.add((run_id, question))
+                data = {"question": question, "expiresAt": "2099-01-01T00:00:00Z"}
+                events.append(
+                    f"id: a{len(self.told)}\nevent: activity\n"
+                    f"data: {json.dumps(data)}\n\n"
+                )
+        return "".join(events)
 
     def attempts(self, run_id, run, items):
         sleep(self.lease_delay)
@@ -428,6 +454,7 @@ class GraphService:
                 )
                 continue
             self.generation += 1
+            self.hints.setdefault(ident, set()).add(run_id)
             receipts.append(
                 {
                     "attempt": item["attempt"],

@@ -45,7 +45,7 @@ pytest-testmon = "testmon.pytest_testmon"
 
 [tool.setuptools]
 packages = [
-    "testmon", "testmon.app", "testmon.consumption", "testmon.discovery", "testmon.evidence", "testmon.graph",
+    "testmon", "testmon.app", "testmon.consumption", "testmon.discovery", "testmon.evidence", "testmon.features", "testmon.features.peers", "testmon.graph",
     "testmon.http", "testmon.import_graph", "testmon.plan", "testmon.python_code", "testmon.read_guard",
     "testmon.recovery", "testmon.revision", "testmon.run", "testmon.run_api", "testmon.scheduling",
 ]
@@ -101,6 +101,7 @@ exhaustive_ignores = [
     "testmon_core",
 ]
 layers = [
+    "features",
     "app",
     "recovery | scheduling | discovery | run",
     "plan | evidence",

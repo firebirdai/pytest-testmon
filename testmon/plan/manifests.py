@@ -89,22 +89,29 @@ class PlanManifests:
             if path := unmatched.get(value):
                 yield path, fragments[ident]
 
-    def settled_manifests(self) -> dict[str, tuple[str, ...]]:
-        """Use accepted discovery only when its whole file has no remaining work."""
+    def file_goals(self) -> dict[str, tuple[tuple[str, str], ...]]:
+        """For each discovered file, the roles and questions its tests are."""
         by_answer: dict[str, set[str]] = {}
-        self.proven = 0
         for path, fragment in self._discovery_fragments():
-            self.proven += fragment.get("state") == "satisfied"
             if fragment.get("state") == "satisfied" and is_address(
                 answer := fragment.get("answer")
             ):
                 by_answer.setdefault(answer, set()).add(path)
-        if not by_answer:
-            return {}
-        answers = self._read_objects(by_answer)
+        return {
+            path: tuple(
+                (role, ident)
+                for role, ident in entries
+                if role.partition("::")[0] == path
+            )
+            for answer, entries in self._goals(by_answer).items()
+            for path in by_answer[answer]
+        }
+
+    def _goals(self, answers: Iterable[str]) -> dict[str, tuple[tuple[str, str], ...]]:
+        """The goals each of these discovery answers lists."""
         manifests = {
             answer: node.object["value"]["digest"]
-            for answer, node in answers.items()
+            for answer, node in self._read_objects(answers).items()
             if node.object["kind"] == "answer"
             and node.object["value"].get("type") == "question-group"
         }
@@ -136,9 +143,22 @@ class PlanManifests:
                     else:
                         yield role, child
 
+        return {answer: tuple(leaves(root)) for answer, root in manifests.items()}
+
+    def settled_manifests(self) -> dict[str, tuple[str, ...]]:
+        """Use accepted discovery only when its whole file has no remaining work."""
+        by_answer: dict[str, set[str]] = {}
+        self.proven = 0
+        for path, fragment in self._discovery_fragments():
+            self.proven += fragment.get("state") == "satisfied"
+            if fragment.get("state") == "satisfied" and is_address(
+                answer := fragment.get("answer")
+            ):
+                by_answer.setdefault(answer, set()).add(path)
+        if not by_answer:
+            return {}
         pruned = {}
-        for answer, root in manifests.items():
-            entries = tuple(leaves(root))
+        for answer, entries in self._goals(by_answer).items():
             aggregates = [
                 ident for role, ident in entries if role.endswith(":aggregate")
             ]
