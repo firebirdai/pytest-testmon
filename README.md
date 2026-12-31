@@ -77,7 +77,8 @@ Use ordinary pytest arguments. The controller runs the collaborative protocol.
   A test that was selected out is not proven.
   A run that selects nothing (`--testmon-noselect`, or `-m`/`-k` without
   `--testmon-forceselect`) runs every test it was asked for and shares what it
-  ran. It cannot replace an answer another run already published.
+  ran. A test it sees fail replaces a pass already published; this needs a server
+  that leases answered questions.
 - **Environment variables are not recorded inputs**, as in plain testmon. A
   recorded pass is reused when only an environment variable changed.
 - **`--testmon-list-reused`** (or `TESTMON_LIST_REUSED=1`) reports every reused

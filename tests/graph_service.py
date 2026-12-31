@@ -415,9 +415,16 @@ class GraphService:
             ident = item["question"]
             self.reservations.append((run_id, self.nodes[ident]))
             state, _ = self.answer(run_id, run, ident)
+            # An answered question is still leased, so that a run which executes
+            # it anyway can report what it saw as a newer attempt.
             if state == "satisfied" or self.dormant(run_id, run, ident):
+                self.generation += 1
                 receipts.append(
-                    {"attempt": item["attempt"], "disposition": "already answered"}
+                    {
+                        "attempt": item["attempt"],
+                        "disposition": "already answered",
+                        "generation": self.generation,
+                    }
                 )
                 continue
             self.generation += 1

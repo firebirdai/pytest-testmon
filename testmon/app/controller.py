@@ -56,6 +56,8 @@ class GraphController(Discovery, Scheduling, EvidenceRecording, Recovery):
         self.unimported: set[str] = set()
         self.unproven: tuple[str, ...] = ()
         self.reuses = False
+        # Leases on answered tests, used if one of them runs here after all.
+        self.spare: dict[str, dict] = {}
         # Whether this run's questions are the ones other runs ask.
         self.shares = True
         self.unverified_server = False

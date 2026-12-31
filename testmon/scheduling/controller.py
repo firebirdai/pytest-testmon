@@ -54,10 +54,11 @@ class Scheduling:
             self.unleased.discard(case)
             reports = self.held.pop(case, ())
             if case in self.reused_cases:
-                # Answered elsewhere after all; it ran here, and shares nothing.
+                # Answered elsewhere after all; it ran here, so it says what it saw.
                 self.reused_cases.discard(case)
                 self.reused_aggregates.pop(case, None)
-                continue
+                if attempts := self.spare.pop(case, None):
+                    self.attempts[case] = attempts
             for report in reports:
                 self.pytest_runtest_logreport(report)
 
@@ -211,11 +212,15 @@ class Scheduling:
                 "already answered",
                 "already-answered",
             }
-            fixtures = [attempts[when].generation for when in ("setup", "teardown")]
+            # A setup or cleanup the service would start has not passed.
+            fixtures = [
+                attempts[when].disposition == "start" for when in ("setup", "teardown")
+            ]
             if answered and self.reuses and not any(fixtures):
                 self.answered_at_lease += 1
                 self.reused_cases.add(case)
                 self.reused_aggregates[case] = self.aggregate_goals[case]
+                self.spare[case] = attempts
             elif answered:
                 # It runs again: this run reuses nothing, or a setup or cleanup
                 # did not pass.

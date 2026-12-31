@@ -118,3 +118,56 @@ def test_a_test_a_stopped_run_never_reached_is_not_proven(project):
     assert run(project, "-x") == (1, 1)
 
     assert run(project) == (1, 3)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [("--testmon-noselect",), ("-k", "left"), ("--testmon-noselect", "-n", "2")],
+    ids=["noselect", "unforced", "xdist"],
+)
+def test_a_failure_replaces_a_published_pass_whatever_selected_the_test(
+    project, monkeypatch, arguments
+):
+    project.write(
+        "test_m.py",
+        """
+        import os
+
+        def test_left():
+            record()
+            assert not os.environ.get("BREAK")
+        """,
+    )
+    assert project.run() == (0, 1)
+    assert project.run() == (0, 0)
+
+    monkeypatch.setenv("BREAK", "1")
+    assert project.run(*arguments) == (1, 1)
+
+    monkeypatch.delenv("BREAK")
+    assert run(project) == (0, 1)
+
+
+def test_a_setup_that_now_fails_replaces_a_published_pass(project, monkeypatch):
+    project.write(
+        "test_m.py",
+        """
+        import os
+
+        import pytest
+
+        @pytest.fixture
+        def thing():
+            assert not os.environ.get("BREAK")
+
+        def test_left(thing):
+            record()
+        """,
+    )
+    assert project.run() == (0, 1)
+
+    monkeypatch.setenv("BREAK", "1")
+    assert project.run("--testmon-noselect") == (1, 0)
+
+    monkeypatch.delenv("BREAK")
+    assert run(project) == (0, 1)

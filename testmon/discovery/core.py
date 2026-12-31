@@ -295,20 +295,22 @@ class Discovery:
             if unresolved:
                 self._scope_local(edges, dependencies)
             bound = Node.create("question", discovery.object["value"], edges.items())
-            if discovered.generation is None:
-                # The plan names bound questions, so match the goals by content.
-                planned = self.run.plan.fragments.values()
-                if all(fragment.get("answer") != answer.id for fragment in planned):
-                    # The accepted goals are not the questions this process observed.
-                    self._run_unshared(path, file_cases, declarations)
-            self.run.observe(
-                discovered,
-                bound,
-                "pass",
-                dependencies.items(),
-                (("goals", answer),),
-                objects=(*pages, *new_objects),
-            )
+            if discovered.disposition == "start":
+                self.run.observe(
+                    discovered,
+                    bound,
+                    "pass",
+                    dependencies.items(),
+                    (("goals", answer),),
+                    objects=(*pages, *new_objects),
+                )
+                continue
+            # The accepted discovery stands: collecting a file runs no test.
+            # The plan names bound questions, so match the goals by content.
+            planned = self.run.plan.fragments.values()
+            if all(fragment.get("answer") != answer.id for fragment in planned):
+                # The accepted goals are not the questions this process observed.
+                self._run_unshared(path, file_cases, declarations)
         self.run.publisher.drain()
         self.declarations = declarations
         self.aggregate_goals = aggregate_goals
