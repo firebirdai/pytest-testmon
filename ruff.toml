@@ -2,6 +2,7 @@ line-length = 88
 target-version = "py311"
 
 exclude = [
+  "testtorrent/lib/wire/_generated",  # written by datamodel-codegen
   ".eggs",
   ".git",
   ".hg",

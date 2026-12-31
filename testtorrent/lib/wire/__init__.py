@@ -3,6 +3,8 @@
 Holds in memory: one request and its reply, and the two batch numbers of a run.
 """
 
-from testtorrent.lib.wire.core import Refused, Run, Unavailable, View
+from testtorrent.lib.wire.core import Refused, Run, Unavailable
+from testtorrent.lib.wire.protocol import Server
+from testtorrent.lib.wire.view import View
 
-__all__ = ["Refused", "Run", "Unavailable", "View"]
+__all__ = ["Refused", "Run", "Server", "Unavailable", "View"]

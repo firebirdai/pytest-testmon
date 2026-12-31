@@ -7,8 +7,10 @@ import os
 import sys
 import tomllib
 from contextlib import contextmanager
+from importlib.abc import MetaPathFinder
 from itertools import count
 from pathlib import Path
+from types import ModuleType
 
 from coverage import Coverage
 
@@ -71,6 +73,54 @@ def bodies(path: str) -> list[tuple[range, str]]:
     except (OSError, SyntaxError, ValueError):
         pass
     return spans
+
+
+def watched(recorder, slot: str) -> type:
+    """A module type that notes each use of the module, however it was reached."""
+
+    class Watched(ModuleType):
+        testtorrent_slot = slot
+
+        def __getattribute__(self, name):
+            value = super().__getattribute__(name)
+            if not name.startswith("__") and name != "testtorrent_slot":
+                recorder.add(slot)
+                # ``package.submodule`` is a use of the submodule too.
+                if hasattr(type(value), "testtorrent_slot"):
+                    recorder.add(type(value).testtorrent_slot)
+            return value
+
+    return Watched
+
+
+class ModuleReads(MetaPathFinder):
+    """The one place a module's execution is seen: what it reads belongs to it."""
+
+    def __init__(self, recorder):
+        self.recorder = recorder
+
+    def find_spec(self, name, path, target=None):
+        later = sys.meta_path[sys.meta_path.index(self) + 1 :]
+        for finder in later:
+            find = getattr(finder, "find_spec", None)
+            if find and (spec := find(name, path, target)):
+                break
+        else:
+            return None
+        if spec.origin and spec.has_location and self.recorder.name(spec.origin):
+            self.wrap(spec.loader)
+        return spec
+
+    def wrap(self, loader) -> None:
+        execute = getattr(loader, "exec_module", None)
+        if execute is None or getattr(execute, "testtorrent", False):
+            return
+
+        def exec_module(module):
+            self.recorder.execute(module, execute)
+
+        exec_module.testtorrent = True
+        loader.exec_module = exec_module
 
 
 class Recorder:
@@ -177,7 +227,7 @@ class Recorder:
         return slots
 
     def expand(self, slots: set[str]) -> set[str]:
-        """Replace each ``module:`` and ``ran:`` marker by what it stands for."""
+        """Add to each module a block used what importing that module read."""
         if self.pending:
             self._harvest()
         found, seen, pending = set(), set(), list(slots)
@@ -186,44 +236,50 @@ class Recorder:
             kind, _, name = slot.partition(":")
             if kind == "ran":
                 pending.extend(self.ran.get(name, ()))
-            elif kind != "module":
+                continue
+            if kind != "module":
                 found.add(slot)
-            elif name not in seen:
+            if kind in ("module", "code") and name not in seen:
                 seen.add(name)
                 found.add(f"code:{name}")
                 pending.extend(self.modules.get(name, ()))
         return found
 
+    def execute(self, module, execute) -> None:
+        """Run a module's top level, keeping what it reads with the module."""
+        name = self.name(module.__file__)
+        if name is None:
+            return execute(module)
+        with self.reading(later=True) as read:
+            try:
+                execute(module)
+            finally:
+                self.modules.setdefault(name, set()).update(read - {f"module:{name}"})
+                if type(module) is ModuleType:
+                    module.__class__ = watched(self, f"module:{name}")
+        self.add(f"module:{name}")
+
     def install(self) -> None:
         self.coverage.start()
         sys.addaudithook(self._audit)
+        sys.meta_path.insert(0, ModuleReads(self))
         self._import, builtins.__import__ = builtins.__import__, self._imported
         self._wrap_environment()
         self._wrap_parsers()
 
     def _imported(self, name, globals=None, locals=None, fromlist=(), level=0):
+        """An import statement uses its modules, even one it takes nothing from."""
+        module = self._import(name, globals, locals, fromlist, level)
         package = (globals or {}).get("__package__") or ""
         base = package.rsplit(".", level - 1)[0] if level else ""
         full = f"{base}.{name}".strip(".") if level else name
         parts = full.split(".")
         wanted = [".".join(parts[: i + 1]) for i in range(len(parts))]
         wanted += [f"{full}.{item}" for item in fromlist or () if item != "*"]
-        arguments = (name, globals, locals, fromlist, level)
-        if full in sys.modules:
-            module, read = self._import(*arguments), set()
-        else:
-            # A first import: what it reads belongs to the module, for later users.
-            with self.reading(later=True) as read:
-                module = self._import(*arguments)
-        importer = (globals or {}).get("__file__")
-        importer = importer and self.name(importer)
         for found in map(sys.modules.get, wanted):
-            file = getattr(found, "__file__", None)
-            if file and (own := self.name(file)):
-                self.modules.setdefault(own, set()).update(read - {f"module:{own}"})
-                self.add(f"module:{own}")
-                if importer:
-                    self.modules.setdefault(importer, set()).add(f"module:{own}")
+            slot = getattr(type(found), "testtorrent_slot", None)
+            if slot:
+                self.add(slot)
         return module
 
     def _audit(self, event, args):

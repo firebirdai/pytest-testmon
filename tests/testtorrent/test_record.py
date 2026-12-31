@@ -2,6 +2,8 @@
 
 from hashlib import sha256
 
+import pytest
+
 from testtorrent.lib.graph import Node
 
 
@@ -149,3 +151,72 @@ def test_an_input_tree_is_a_scope_group_then_pages_by_the_hash_of_the_slot(check
         at = nodes[at[f"page:{digit}"]][1]
     assert nodes[at[slot]][0]["value"]["slot"] == slot
     assert checkout.run() == (0, 0), checkout.output
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        "from shop import extra",
+        'extra = importlib.import_module("shop.extra")',
+        'extra = __import__("shop.extra").extra',
+        "from shop.extra import RATE; extra = SimpleNamespace(RATE=RATE)",
+    ],
+)
+def test_what_a_module_reads_while_it_is_being_imported_belongs_to_the_module_and_to_every_test_that_uses_it(
+    checkout, load
+):
+    checkout.write("rate.json", '{"rate": 5}\n')
+    checkout.write("shop/__init__.py", "")
+    checkout.write(
+        "shop/extra.py",
+        """
+        import json
+
+        with open("rate.json") as handle:
+            RATE = json.load(handle)["rate"]
+        """,
+    )
+    checkout.write(
+        "shop/cost.py",
+        f"""
+        import importlib
+        from types import SimpleNamespace
+
+
+        def cost():
+            {load}
+
+            return extra.RATE
+        """,
+    )
+    checkout.write(
+        "test_cost.py",
+        """
+        from shop.cost import cost
+
+
+        def test_first():
+            record()
+            assert cost()
+
+
+        def test_second():
+            record()
+            assert cost()
+        """,
+    )
+    checkout.write(
+        "test_other.py",
+        """
+        from shop.cost import cost
+
+
+        def test_third():
+            record()
+            assert cost()
+        """,
+    )
+    assert checkout.run() == (0, 3), checkout.output
+
+    checkout.edit("rate.json", "5", "7")
+    assert checkout.run() == (0, 3), checkout.output

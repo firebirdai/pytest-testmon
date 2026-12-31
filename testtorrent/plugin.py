@@ -40,8 +40,9 @@ class Session:
         self.config = config
         self.root = config.rootpath.resolve()
         self.checkout = Checkout(self.root, STARTED)
+        self.url = os.environ.get("TESTTORRENT_URL") or config.getini("testtorrent_url")
         run = Run(
-            config.getini("testtorrent_url"),
+            self.url,
             os.environ.get("TESTTORRENT_API_KEY", ""),
             float(config.getini("testtorrent_deadline")),
         )
@@ -49,10 +50,17 @@ class Session:
         self.view = None
 
     def name(self, path) -> str:
+        path = str(path).partition("::")[0]  # ``file::test`` names its file
         path = (self.config.invocation_params.dir / path).resolve()
         return path.relative_to(self.root).as_posix()
 
     def open(self) -> None:
+        if not self.url:
+            self.publisher.shared = False
+            self.publisher.warn(
+                "TestTorrent: results were not shared (set TESTTORRENT_URL)"
+            )
+            return
         files = map(self.name, test_files(self.config))
         tops = {file: declare(file) for file in files}
         nodes: dict = {}
@@ -60,12 +68,11 @@ class Session:
         goals = group("goals", {f: n.id for f, n in tops.items()}, nodes)
         nodes |= {node.id: node for node in tops.values()}
         environment = f"{sys.platform}-{platform.machine()}-{platform.python_version()}"
-        run = self.publisher.run
+        server = self.publisher.server
 
         def send():
-            run.open(root, goals.id, environment)
-            run.send([root, goals.id], nodes)
-            view = View(run, root, tops, declare_test)
+            server.open(root, goals.id, environment, nodes)
+            view = View(server, root, tops, declare_test)
             view.refresh()
             return view
 
@@ -79,10 +86,10 @@ class Session:
         if self.view is None:
             return
         self.refresh()
-        run, outcome = self.publisher.run, "fail" if failed else "pass"
+        server, outcome = self.publisher.server, "fail" if failed else "pass"
         # Refused while work another process owns is still open: not a problem.
         warn, self.publisher.warn = self.publisher.warn, lambda _: None
-        self.publisher.guard(run.complete, outcome)
+        self.publisher.guard(server.close, outcome)
         self.publisher.warn = warn
 
 
@@ -147,15 +154,21 @@ class Plugin(Session):
         top = self.view.tops[file]
         self.publisher.finish(top, start, reads, {"goals": listed}, "pass", nodes)
 
-    @pytest.hookimpl(trylast=True)
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_collection_modifyitems(self, config, items):
+        collected = list(items)  # before this run's own filters
+        yield
         if self.view is None:
             return
+        # ``file::test`` collects part of a file, which answers no discovery.
+        partial = {self.name(a.split("::")[0]) for a in config.args if "::" in a}
         files: dict[str, list] = {}
-        for item in items:
+        for item in collected:
             files.setdefault(self.name(item.path), []).append(item)
         unlisted = [
-            f for f in files if f in self.view.tops and f not in self.view.listed
+            f
+            for f in files
+            if f in self.view.tops and f not in self.view.listed and f not in partial
         ]
         starts = self.publisher.start([self.view.tops[f] for f in unlisted])
         for file in unlisted:
@@ -198,6 +211,15 @@ class Plugin(Session):
             yield
             return
         start = self.publisher.start([declared]).get(declared.id)
+        # A start says "already answered" of a failure too: the plan says which.
+        late = start and start["disposition"] == "already answered"
+        if late:
+            self.refresh()
+        if late and self.view.satisfied(declared):
+            self.answered += 1
+            item.add_marker(pytest.mark.skip(reason="TestTorrent: already answered"))
+            yield
+            return
         with self.recorder.reading() as reads:
             yield
         for name in item.fixturenames:

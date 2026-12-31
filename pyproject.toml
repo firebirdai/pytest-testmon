@@ -69,6 +69,8 @@ dev = [
     "tox-gh-actions",
     "pre-commit",
     "import-linter",
+    "datamodel-code-generator==0.118.0",
+    "typing-extensions>=4.10",
     { include-group = "selector" },
 ]
 selector = [
@@ -215,3 +217,14 @@ source_modules = [
     "testmon.scheduling",
 ]
 forbidden_modules = ["testmon.process_code"]
+
+# Wire types come from the server's document: regenerate with `datamodel-codegen`.
+[tool.datamodel-codegen]
+input = "testtorrent/lib/wire/openapi.json"
+input-file-type = "openapi"
+output = "testtorrent/lib/wire/_generated/models.py"
+output-model-type = "typing.TypedDict"
+openapi-scopes = ["schemas"]
+target-python-version = "3.11"
+disable-timestamp = true
+formatters = ["builtin"]

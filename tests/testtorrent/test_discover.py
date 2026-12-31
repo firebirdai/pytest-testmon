@@ -40,3 +40,45 @@ def test_two_test_files_with_the_same_imports_share_one_closure_node(checkout):
     ]
     assert len(closures) >= 2
     assert len(set().union(*closures)) == 1
+
+
+def test_a_discovery_answer_lists_every_test_the_file_contains_whatever_the_run_filtered_out(
+    checkout,
+):
+    checkout.write(
+        "test_marked.py",
+        """
+        import pytest
+
+
+        def test_plain():
+            record()
+
+
+        @pytest.mark.journey
+        def test_journey():
+            record()
+        """,
+    )
+    assert checkout.run("-m", "not journey") == (0, 1), checkout.output
+
+    assert checkout.run() == (0, 1), checkout.output
+
+
+def test_a_discovery_answer_lists_every_test_so_one_named_test_answers_no_discovery(
+    checkout,
+):
+    checkout.write(
+        "test_two.py",
+        """
+        def test_one():
+            record()
+
+
+        def test_other():
+            record()
+        """,
+    )
+    assert checkout.run("test_two.py::test_one") == (0, 1), checkout.output
+
+    assert checkout.run() == (0, 2), checkout.output

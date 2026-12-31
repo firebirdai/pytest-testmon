@@ -23,7 +23,7 @@ class Board:
     def questions(self, files: list[str]) -> dict[str, tuple[set[str], set[str]]]:
         """For each file, every question a peer may start, and those still open."""
         try:
-            self.starts.read(self.view.run.events(self.starts.cursor))
+            self.starts.read(self.view.server.follow(self.starts.cursor))
         except Unavailable:
             pass  # The plan's ``active`` still says who started what.
         result = {}
@@ -39,7 +39,7 @@ class Board:
 
     def start(self, questions: set[str]) -> None:
         """Tell the other peers what this one is about to run."""
-        self.view.run.start(sorted(questions))
+        self.view.server.start(sorted(questions))
 
     def under_way(self, questions: set[str]) -> bool:
         return any(
@@ -48,4 +48,4 @@ class Board:
         )
 
     def close(self) -> None:
-        self.view.run.cancel()
+        self.view.server.cancel()
