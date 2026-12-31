@@ -65,3 +65,11 @@ Makes `pytest -n N` share results through pytest-xdist's scheduler hook. Kept fo
 - A peer's answer for a test already on a worker changes nothing; it runs and its result is reported.
 - No worker is idle while an open test is unstarted.
 - The variables the runner sets for its workers are no part of what a test read.
+
+## How it is tested
+
+The client's tests talk to the real server running on its in-memory store. There is no second
+implementation of the server's rules.
+
+- The client sends its project key in the `X-API-Key` header.
+- A finished run is completed on the server, naming the plan version it saw.

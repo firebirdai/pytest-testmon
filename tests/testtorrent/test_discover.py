@@ -27,10 +27,16 @@ def test_two_test_files_with_the_same_imports_share_one_closure_node(checkout):
     assert checkout.run()[0] == 0, checkout.output
 
     closures = [
-        {t for r, t in node.edges if r == "closure"}
-        for node in checkout.service.nodes.values()
-        if node.object["kind"] == "group"
-        and node.object["value"]["purpose"] == "dependencies"
+        {target for role, target in node["edges"] if role == "closure"}
+        for node in (
+            {
+                "kind": n["kind"],
+                "value": n["value"],
+                "edges": [(e["role"], e["target"]) for e in n["edges"]],
+            }
+            for n in checkout.service.nodes()
+        )
+        if node["kind"] == "group" and node["value"]["purpose"] == "dependencies"
     ]
     assert len(closures) >= 2
     assert len(set().union(*closures)) == 1

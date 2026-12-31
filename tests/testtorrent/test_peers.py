@@ -173,19 +173,16 @@ def test_pinning_sends_only_the_nodes_the_server_lacks_on_a_seen_checkout_the_ch
     suite(checkout, 2)
     checkout.write("unread.txt", "first\n")
     assert checkout.run(*PEERS) == (0, 2), checkout.output
-    handle, sent = checkout.service.handle, set()
-
-    def recording(method, parts, body):
-        for entry in body.get("objects", []) if parts[1:] == ["exchanges"] else []:
-            if entry["node"]["kind"] == "input":
-                sent.add(entry["node"]["value"]["slot"])
-        return handle(method, parts, body)
-
-    checkout.service.handle = recording
+    checkout.service.seen.clear()
     checkout.write("unread.txt", "second\n")
 
     assert checkout.run(*PEERS) == (0, 0), checkout.output
 
+    sent = {
+        node["value"]["slot"]
+        for node in checkout.service.nodes()
+        if node["kind"] == "input"
+    }
     assert sent == {"file:unread.txt"}
 
 

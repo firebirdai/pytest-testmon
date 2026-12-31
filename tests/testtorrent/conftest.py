@@ -1,56 +1,55 @@
+import os
 import subprocess
 import sys
+from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
-from tests.graph_project import Project
-from tests.graph_service import GraphService
+from tests.testtorrent.server import Server, Wire
 
-pytest_plugins = ("pytester", "tests.graph_project")
+pytest_plugins = ("pytester",)
 FLAGS = ("-p", "testtorrent.plugin", "-p", "no:cacheprovider", "--testtorrent", "-q")
+REPOSITORY = Path(__file__).resolve().parents[2]
 
 
-class NamedGraphService(GraphService):
-    """Decides by names, as the server's lib/answers does: a missing one is absent."""
-
-    def exchange(self, *args):
-        reply = super().exchange(*args)
-        for node in self.nodes.values():
-            assert all(role for role, _ in node.edges)
-            # An edge costs about 110 bytes; an object may not pass 128 KiB.
-            assert len(node.edges) < 1100, node.object["value"]
-        return reply
-
-    def reachable(self, root):
-        return root
-
-    def pins(self, root, question, dependencies):
-        pending = [dependencies] if dependencies else []
-        while pending:
-            node = self.nodes[pending.pop()]
-            if node.object["kind"] == "input":
-                value = node.object["value"]
-                if self.held(root, value["slot"]) != value.get("digest", "absent"):
-                    return False
-            pending.extend(target for _, target in node.edges)
-        return True
-
-    def held(self, root, name):
-        node = self.nodes[root]
-        for part in name.split("/"):
-            node = self.nodes.get(dict(node.edges).get(part))
-            if node is None:
-                return "absent"
-        return node.object["value"].get("digest", "absent")
-
-
-class Checkout(Project):
-    def __init__(self, pytester, service):
-        super().__init__(pytester, service, service.url)
+class Checkout:
+    def __init__(self, pytester, wire):
+        self.pytester = pytester
+        # pytester puts a new basetemp next to the checkout on every run.
+        self.root = pytester.path / "checkout"
+        self.root.mkdir()
+        self.service = wire
+        self.marker = pytester.path.parent / f"{pytester.path.name}.ran"
         self.write(
             "pytest.ini",
-            f"[pytest]\ntesttorrent_url = {service.url}\ntesttorrent_deadline = 3\n",
+            f"[pytest]\ntesttorrent_url = {wire.url}\ntesttorrent_deadline = 10\n",
         )
+        self.write(".gitignore", "__pycache__/\n.pytest_cache/\n")
+
+    def write(self, name, source):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = source.lstrip("\n").splitlines()
+        margin = min(
+            (len(line) - len(line.lstrip()) for line in lines if line.strip()),
+            default=0,
+        )
+        text = "\n".join(line[margin:] for line in lines) + "\n"
+        if "record()" in text:
+            text += (
+                "\n\ndef record():\n"
+                f"    open({str(self.marker)!r}, 'a').write('ran\\n')\n"
+            )
+        if name.endswith(".py"):
+            text = f"_CASE = {uuid4().hex!r}\n" + text
+        path.write_text(text)
+
+    def edit(self, name, old, new):
+        path = self.root / name
+        text = path.read_text()
+        assert text.count(old) == 1
+        path.write_text(text.replace(old, new))
 
     def commit(self):
         if not (self.root / ".git").exists():
@@ -77,20 +76,33 @@ class Checkout(Project):
         )
 
 
+@pytest.fixture(scope="session")
+def server():
+    server = Server()
+    yield server
+    server.close()
+
+
 @pytest.fixture
-def checkout(project, monkeypatch, tmp_path):
-    """``project`` supplies the environment; the service and ini here are fresh."""
-    service = NamedGraphService()
-    monkeypatch.setenv("TESTTORRENT_API_KEY", "key")
+def checkout(server, pytester, monkeypatch, tmp_path):
+    """A scratch checkout sharing with a project of its own."""
+    monkeypatch.setenv("TESTTORRENT_API_KEY", server.project())
     monkeypatch.setenv("IMPORTED", str(tmp_path / "imported"))
-    pytester = project.pytester
-    project.root.rename(project.root.with_name("unused"))
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        os.pathsep.join(
+            filter(None, [str(REPOSITORY), os.environ.get("PYTHONPATH", "")])
+        ),
+    )
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.delenv("PROBE_VALUE", raising=False)
+    wire = Wire(server.url)
     try:
-        checkout = Checkout(pytester, service)
+        checkout = Checkout(pytester, wire)
         monkeypatch.chdir(checkout.root)
         yield checkout
     finally:
-        service.close()
+        wire.close()
 
 
 @pytest.fixture

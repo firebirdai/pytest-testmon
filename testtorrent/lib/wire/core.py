@@ -31,11 +31,13 @@ class Run:
         self.deadline = deadline
         self.batches = {"attempts": 0, "observations": 0}
 
-    def request(self, method: str, path: str, body=None, timeout: float = 30.0):
+    def request(self, method: str, path: str, body=None, timeout=30.0, headers=()):
         data = None if body is None else json.dumps(body).encode()
         request = Request(self.base + path, data=data, method=method)
-        request.add_header("Authorization", f"Bearer {self.key}")
+        request.add_header("X-API-Key", self.key)
         request.add_header("Content-Type", "application/json")
+        for name, value in headers:
+            request.add_header(name, value)
         until, wait = time.monotonic() + self.deadline, 0.05
         while True:
             try:
@@ -111,7 +113,7 @@ class Run:
     def events(self, after: str) -> str:
         """What the stream holds now; it stays open, so read until it goes quiet."""
         request = Request(f"{self.base}/events?after={after}")
-        request.add_header("Authorization", f"Bearer {self.key}")
+        request.add_header("X-API-Key", self.key)
         received = b""
         try:
             with urlopen(request, timeout=0.2) as reply:
@@ -136,13 +138,22 @@ class Run:
             receipts += self.numbered("attempts", items[first : first + LIMIT])
         return {item["question"]: r for item, r in zip(items, receipts)}
 
-    def complete(self, cursor: str, outcome: str) -> None:
-        body = {
-            "eventCursor": cursor,
-            "finalBatch": self.batches["observations"],
-            "outcome": outcome,
-        }
-        self.request("PUT", "/completion", body)
+    def complete(self, outcome: str) -> None:
+        """Close the run over the plan version it has seen, again if that moved."""
+        for attempt in range(3):
+            plan = self.request("GET", "/plan?limit=1")
+            body = {
+                "eventCursor": plan["eventCursor"],
+                "finalBatch": self.batches["observations"],
+                "outcome": outcome,
+            }
+            match = [("If-Match", f'"{plan["version"]}"')]
+            try:
+                self.request("PUT", "/completion", body, headers=match)
+                return
+            except Refused as error:
+                if error.args[0] != 412 or attempt == 2:
+                    raise
 
     def observe(
         self, declared: Node, asked: Node, reads: Node, outputs, outcome, start

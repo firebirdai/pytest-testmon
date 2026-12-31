@@ -1,5 +1,7 @@
 """The behaviours of ``features/publish``, named by their sentences in docs/client.md."""
 
+import os
+
 
 def two_tests(checkout):
     checkout.write(
@@ -37,16 +39,17 @@ def test_a_test_finishes_its_result_is_sent_and_the_worker_keeps_nothing_about_i
     two_tests(checkout)
 
     assert checkout.run() == (0, 2), checkout.output
-    batches = checkout.service.requests["observations"]
-    assert batches == 3, batches  # discovery, then one for each test
+    batches = [
+        path for _, path, _, _ in checkout.service.seen if "/observations/" in path
+    ]
+    assert len(batches) == 3, batches  # discovery, then one for each test
 
 
 def test_the_server_restarts_mid_run_the_same_numbered_batch_is_resent_and_the_run_completes(
     checkout,
 ):
     two_tests(checkout)
-    checkout.service.outage = ("observations", 2, 503)
-    checkout.service.recovers_after = 2
+    checkout.service.failures["observations"] = 2
 
     assert checkout.run() == (0, 2), checkout.output
 
@@ -89,3 +92,30 @@ def test_only_a_question_the_plan_lists_is_started_and_any_other_test_runs_unsha
     assert checkout.run() == (0, 1), checkout.output
     assert "404" not in checkout.output, checkout.output
     assert checkout.run() == (0, 1), checkout.output
+
+
+def test_the_client_sends_its_project_key_in_the_x_api_key_header(checkout):
+    two_tests(checkout)
+
+    assert checkout.run() == (0, 2), checkout.output
+
+    assert checkout.service.seen
+    assert {key for _, _, key, _ in checkout.service.seen} == {
+        os.environ["TESTTORRENT_API_KEY"]
+    }
+    assert checkout.run() == (0, 0), checkout.output
+
+
+def test_a_finished_run_is_completed_on_the_server_naming_the_plan_version_it_saw(
+    checkout,
+):
+    two_tests(checkout)
+
+    assert checkout.run() == (0, 2), checkout.output
+
+    ended = [
+        status
+        for _, path, status in checkout.service.answered
+        if path.endswith("/completion")
+    ]
+    assert ended == [201], ended

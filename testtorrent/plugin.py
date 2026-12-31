@@ -82,7 +82,7 @@ class Session:
         run, outcome = self.publisher.run, "fail" if failed else "pass"
         # Refused while work another process owns is still open: not a problem.
         warn, self.publisher.warn = self.publisher.warn, lambda _: None
-        self.publisher.guard(run.complete, self.view.cursor, outcome)
+        self.publisher.guard(run.complete, outcome)
         self.publisher.warn = warn
 
 
