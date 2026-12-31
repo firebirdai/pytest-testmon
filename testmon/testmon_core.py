@@ -46,7 +46,7 @@ from testmon.process_code import (
 )
 from testmon.imports import ImportGraph, NameGraph
 from testmon.package_inputs import PACKAGE_POLICY, PACKAGE_PREFIX, imports_by_checksum
-from testmon.file_inputs import (
+from testmon.consumption import (
     FILE_INPUT_PREFIX,
     FileInputs,
     input_checksums,
@@ -54,8 +54,8 @@ from testmon.file_inputs import (
     is_explicit_input,
     record_input,
 )
-from testmon.runtime_inputs import OPAQUE
-from testmon.v2_session import V2Session
+from testmon.consumption import OPAQUE
+from testmon.http import ApiSession
 
 from testmon.common import DepsNOutcomes, FileFp, TestExecutions
 from testmon.codec import FAILED, RUN_ALL, SKIP
@@ -348,7 +348,7 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
         self.rootdir = rootdir
         self.source_tree = SourceTree(rootdir=self.rootdir)
 
-        if isinstance(database, V2Session):
+        if isinstance(database, ApiSession):
             self.db = database
         elif database:
             self.db = RemoteDB(database)  # pylint: disable=invalid-name
@@ -442,7 +442,7 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
         # Only testmon.net uses the commits, so only then `git` is asked for them.
         heads = (
             git_heads(self.rootdir)
-            if isinstance(self.db, (RemoteDB, V2Session))
+            if isinstance(self.db, (RemoteDB, ApiSession))
             else []
         )
         self._metadata = {
@@ -452,7 +452,7 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
             "git_heads": heads,
             "ci": os.environ.get("CI"),
         }
-        if isinstance(self.db, V2Session):
+        if isinstance(self.db, ApiSession):
             self._metadata["git_parent_shas"] = heads[1:]
             self._metadata["git_primary"] = git_primary_checkout(
                 self._metadata["git_head_sha"]
@@ -488,11 +488,11 @@ class TestmonData:  # pylint: disable=too-many-instance-attributes,too-many-publ
             if mirror:
                 self.receivers.append(self._local_store())
         else:
-            store = SessionCallsStore if isinstance(self.db, V2Session) else CallsStore
+            store = SessionCallsStore if isinstance(self.db, ApiSession) else CallsStore
             self.store = store(self.db, self.rootdir, self.source_tree)
             self.receivers = [self.store]
             self._opened_store(self.store)
-            if mirror and isinstance(self.db, V2Session):
+            if mirror and isinstance(self.db, ApiSession):
                 self.receivers.append(self._local_store())
 
     def _local_store(self):

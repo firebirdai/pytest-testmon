@@ -25,232 +25,265 @@ head to [testmon.org](https://testmon.org/local/?ref=readme)
 Millions of CI jobs use testmon to make testing more efficient. To learn how
 to set it up, head to [testmon.org](https://testmon.org/ci/?ref=readme).
 
-### Firebird v2 sessions and proofs
+### Collaborative Testmon
 
-Run pytest with `--tmnet`, set `tmnet_url` to the deployed Firebird Testmon
-server's base URL, and provide `TMNET_API_KEY`. That URL uses the Firebird
-v2 session API. Leave `tmnet_url` unset to use the hosted Testmon service
-with the upstream protocol.
+The PyPI quickstart above covers local selection. For collaboration install
+the Firebird build with graph API 1.2 support and check that
+`python -m pytest --help` lists `--tmnet-transport`. The server must support
+the same API before you switch a project.
 
-Ordinary xdist runs using `--dist loadfile` automatically check for matching
-observations as they schedule tests. The controller also reports tests already
-assigned to its workers and asks about upcoming work. A fresh peer hint lets
-it start with a different unassigned file. Each file keeps its worker affinity.
-If every file has a peer hint, or the server can't provide one, dispatch
-continues. Skipping a test still requires matching completed evidence.
+Install the client in the environment that runs pytest. Set the Testmon
+server's base URL in pytest configuration and provide the project key via the
+`TMNET_API_KEY` environment variable.
 
-A required v2 call allows 60 seconds to connect and five minutes per
-response read. Optional work hints and live lookups use a separate
-three-second connection. Final confirmation of reused results uses the
-required call budget.
-
-The v2 transport uses urllib3 connection pools with exponential backoff
-and jitter. Required lookups, result uploads and finish calls retry temporary
-HTTP failures (408, 429, 500, 502, 503 and 504). The retry budget is eight
-additional attempts, including up to two read retries. The per-attempt
-timeouts still apply. Peer hints use a separate connection without retries
-so a slow peer cannot hold up execution.
-
-A repeated upload sends the same JSON body, execution ID and request ID.
-This requires a server that deduplicates accepted result events within
-an open execution, as Firebird's Fluree server does. Registration, attribute
-replacement and deletion retry connection establishment only. Authentication
-failures, invalid messages and RPC faults surface to the caller.
-
-For result uploads, Testmon splits large batches before transmission,
-targeting 4 MiB per request and keeping each test and its dependencies
-together. One large result may exceed the target but must fit the server's
-64 MiB request limit. The client reports encoded bytes in the
-`http.request.body.size` span attribute.
-
-The controller uses the test names returned at selection when registering
-new cases, avoiding a second historical lookup after collection.
-
-#### Trace a slow pytest startup
-
-Install `pytest-testmon[telemetry]` on the controller. The plugin uses
-`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`
-for OTLP over HTTP. The job log prints the trace ID and elapsed time as
-each milestone arrives. Search for that trace ID or the GitHub run ID
-(`cicd.pipeline.run.id`) in your trace viewer.
-
-The `pytest.startup` trace covers initial configuration, dependency discovery,
-Testmon initialization and selection, then worker startup, collection and
-dispatch through the first reported test start. Worker intervals show when
-the controller received each ready and collection message. Compare their
-overlap to find the slowest worker. The `testmon.backend` attribute records
-whether selection used local or remote storage. Spans omit test names,
-source paths, request payloads and credentials.
-
-#### Publish proofs for a declared manifest
-
-On a runner publishing shared proofs, load
-`-p testmon.proof_events` and set
-`TESTMON_V2_PROOF_URL`, `TESTMON_V2_PROOF_MANIFEST`, and the existing
-`TMNET_API_KEY`. Each manifest entry is keyed by a pytest node ID or a relative
-Python test file path. For a node ID, declare `scope`, `recipe`, `revision`,
-`inputs`, `fact`, `classname`, and `name`. The fact equals the node ID and the
-classname and name match the pytest JUnit identity. CI must collect explicitly
-declared node IDs.
-
-A file entry declares `scope`, `recipe`, `revision`, and `inputs`. Pytest
-supplies the identities of the cases it collects from that file. The declared
-inputs must cover every case that can be selected from the file, including
-shared fixtures, discovered resources and the execution environment. Use an
-explicit node entry when its inputs differ. The client supports serial pytest
-and xdist with `--dist loadfile`. The xdist controller plans and publishes
-results for all its workers.
-
-A result can be reused when the server has a verified certificate. This
-controller observes joined proofs in the background. Each file stays on one
-worker, and the controller sends only enough tests for xdist’s lookahead. A
-proof can remove a test from the file’s undispatched remainder. Files containing
-independent tests run ahead of files containing only joined tests. When xdist
-reorders files, each controller shuffles similarly sized files that are fully
-covered by its proof manifest. Overlapping runs can then cover different files
-first. If a proof is still missing at dispatch, the worker runs the test. A
-controller publishes an owned result after setup, call, and teardown pass
-and every shared fixture used by the test has closed successfully.
-After a joined test passes, the publisher
-can request a backup claim for its planned fingerprint and publish the result.
-The worker does not wait for that request. Serial pytest can also request a
-speculative claim at test setup.
-
-After an interrupted watch, the controller reconnects with the fingerprints
-it still needs. The server starts each watch from current evidence, so a proof
-published during the gap can still save a test that is waiting to be dispatched.
-Repeated reports for the same fingerprint are delivered to the scheduler once.
-
-If planning is unavailable, the tests remain runnable. A failed managed test
-is reported so the server can withdraw its proof. Before returning success,
-the controller reconfirms the fingerprints it skipped. A missing, withdrawn or
-unverifiable result fails the run, and the optional proof receipt lists those
-node IDs under `invalidated`.
-
-The trial can use `python -m testmon.proof_runner --junit results.xml --` followed
-by its normal pytest options and targets. The launcher loads the proof plugin
-and, if this was the sole reason for failure, runs only the invalidated tests
-with the original pytest options and shared reuse disabled. The final JUnit
-includes the original results and the rerun. A skipped or missing rerun, or a
-failure elsewhere in the combined report, keeps the command red.
-Successful reruns also appear under `repaired` in the
-optional receipt. The rerun leaves native Testmon history alone because it
-collects only the requested nodes.
-
-For ordinary PR consumers using a linked publisher project, set
-`TESTMON_V2_PROOF_SOURCE=published`. This uses the existing Testmon project key
-for lookup and watching, and sends no claim or certification requests. The
-publisher keeps its own key. The manifest producer is responsible for listing
-every input. The runner logs `ci_testmon_proof_usage` with counts for initial
-reuse, later reuse, invalidations, repairs, and the final exit code.
-
-### Track a file read outside Python coverage
-
-Tests on the Firebird client can import the following reader to include a
-repository file in the current test's selection inputs:
-
-```python
-from testmon.file_inputs import read_text
-
-workflow = read_text(".github/workflows/ci.yml")
+```ini
+[pytest]
+tmnet_url = https://testmon.example.net
 ```
 
-Testmon records the file's bytes and checks them on the next run. A file that
-was missing is treated as a different input from an empty file. Reads outside
-the checkout and reads that return different content within a test keep that
-test eligible to run. This reader covers the file it reads. Directory discovery
-and reads by subprocesses still need their own input tracking.
+Use ordinary pytest arguments. The controller runs the collaborative protocol.
 
-Use the matching directory reader when a test discovers inputs by filename:
+#### What changes under `--tmnet`
 
-```python
-from testmon.file_inputs import glob_paths, read_text
+- **A test whose recorded pass applies does not run.** It is reported as skipped
+  with the reason `reused by Testmon`, in the terminal and in JUnit XML.
+- **An unchanged file is not imported**, and is reported by file, not by test,
+  so that a run costs what changed rather than what exists:
+  - When nothing changed, each file is one skipped case named for the file. The
+    service's plan summary does not count tests, so no count is given.
+  - When part changed, each unchanged file is one skipped case named for the file,
+    and the selection line counts the reused tests from the plan. Only the
+    questions the plan shows unfinished are read, so the cost follows the
+    unfinished work, not the size of the suite.
+- **What pytest does not fail a session for is a recorded answer.** An
+  unconditional `skip` or `xfail` mark written in the test file, and a passing
+  `xfail`, are reused like a pass; the selection line counts them.
+  `--testmon-list-reused` reports a reused xfail as xfailed.
+- **A conditional skip is never reused.** `skipif` and `xfail(condition)` that
+  applied, `pytest.skip()`, `importorskip` and marks a hook adds depend on
+  something that is not recorded, so each such test runs again, and costs one
+  lease and report, on every run.
+- **A failed import is an input.** A test that ran `import missing` and carried on
+  is reused until that name can resolve: a file or package of that name appears in
+  the checkout, or a module of that name becomes importable. Names are hashed into
+  256 groups, so an unrelated new name reruns it with a chance of 1 in 256. Where
+  Git ignores the missing path, the test runs every time.
+- **Answers are shared across selections and reporting options.** `-m`, `-k`,
+  `--deselect`, `-v`, `-q`, `-r`, `--junitxml`, `--tb`, `-x` and `--maxfail` do not
+  change a test's answer, so a run reuses what another proved with different ones.
+  A test that was selected out is not proven. Pass `--testmon-forceselect` with
+  `-m` or `-k`: without it testmon disables selection, and that run's results are
+  not reused.
+- **Environment variables are not recorded inputs**, as in plain testmon. A
+  recorded pass is reused when only an environment variable changed.
+- **`--testmon-list-reused`** (or `TESTMON_LIST_REUSED=1`) reports every reused
+  test by name instead. It reads the recorded test lists. It does not change
+  what is reused.
+- A file whose source shows no `def test` or `class Test` is collected even when
+  nothing changed, so that pytest itself reports that there are no tests. Any
+  tests it produces are skipped as reused. A file that shows one but yields none
+  is still reported as reused.
+- **File order under xdist differs from run to run**, so runs that start
+  together work on different files and can take each other's answers. Tests
+  keep their order within a file. The selection line prints the order seed,
+  which comes from the run id; `--testmon-order-seed=N` or
+  `TESTMON_ORDER_SEED=N` repeats an order.
+  Without xdist, or without the service, pytest's own order applies.
+- **The service never fails the test run.** If it cannot be reached, or keeps
+  answering 5xx, 408 or 429 or timing out after a short bounded retry, pytest
+  carries on by itself, one line says that the run was not published, and the
+  exit code is pytest's. Tests not yet reported as reused run in the same
+  session. Under xdist, a test still reused when the service fails at completion,
+  after the workers have stopped, stays reused on the answer already given.
+  Other 4xx answers are errors.
+- **A run the service will not complete does not pass.** pytest exits 1 and the
+  unfinished tests are named.
+- **A reused test must still be proven at completion.** If the service refuses
+  completion and no longer shows a reused test as passed, the test runs in the
+  same session. Under xdist, if the workers have already stopped, the run fails
+  and names the tests to run again.
+- **Reuse needs API version 1.9.0 or newer** (`GET /openapi/json`), the first
+  that checks the inputs below a group. Below it nothing is reused, and the
+  selection line says so.
 
-for workflow in glob_paths(".github/workflows", "*.yml"):
-    validate(read_text(workflow))
+#### How tests reach xdist workers
+
+Every worker collects the same files. The controller leases tests in windows of
+128, at most 512 beyond those already handed out, and keeps a queue of up to 32
+on each worker. A test that someone else has answered before it is handed out
+does not run. A worker does not sit idle waiting for a lease: while every lease
+so far has granted every test, it runs tests whose lease is still on its way,
+and their results are sent once it arrives. At most 16,384 tests wait for a
+lease this way. The first test reported as already answered ends it.
+
+`--dist` keeps xdist's
+[documented modes](https://pytest-xdist.readthedocs.io/en/stable/distribution.html).
+Under `load` and `worksteal` any worker takes any test. Under `loadfile`,
+`loadscope` and `loadgroup` a whole file, scope or group goes to one worker and
+is never split; which worker is decided when it is handed out, and the largest
+go first. `--dist=each` is refused, because every worker would run every test.
+
+Each run prints one line with the number of tests selected and reused.
+
+```sh
+pytest --tmnet --tmnet-transport=v2
+pytest --tmnet --tmnet-transport=v2 -n 16 --dist=loadfile
 ```
 
-The glob tracks matching direct members and their file kinds. Unrelated names
-do not change the selection input. Explicit reads during a pytest collector
-also become inputs to the cases it collects. That lets Testmon revisit a
-collector when a new file can add a parameterized case. Reads made by a
-subprocess still need separate tracking.
+A configured self-hosted `tmnet_url` also selects v2 when you invoke `pytest --tmnet`.
 
-For an inventory defined by Git's index, use `git_tracked_paths` with the
-pathspecs your check uses:
+Choose a stable, distinct `--testmon-env` label where configuration changes
+the meaning of a test. Python compatibility and installed package information
+are inputs in addition to this label. Select stock hosted Testmon by using
+`--tmnet` without the v2 transport selector. Local `--testmon` continues to
+store its state in `.testmondata`.
 
-```python
-from pathlib import Path
-from testmon.file_inputs import git_tracked_paths, read_text
+#### Finding a slow worker
 
-for dockerfile in git_tracked_paths(Path.cwd(), "Dockerfile", "**/Dockerfile"):
-    validate(read_text(dockerfile))
+Install the `telemetry` extra and configure your OpenTelemetry traces endpoint.
+In the controller trace, `pytest.worker.collection` counts the items discovered
+by one worker.
+
+After startup, `pytest.worker.phases` groups completed reports by worker.
+Compare `pytest.setup.seconds`, `pytest.call.seconds` and
+`pytest.teardown.seconds` with their respective report counts. The longest
+phase and case in each interval identify where to look first. Parameter values
+are omitted. Workers can overlap, so summing those durations measures worker
+time. A phase that is still running appears only after its report arrives.
+
+#### What the controller establishes
+
+The controller opens a run with an immutable input root and file-scoped
+discovery goals. Discovery records actual runnable case identities. A
+compatible discovery manifest can be reused on a later checkout. When the plan
+summary shows nothing unresolved and nothing failed, the run completes without
+reading the plan.
+
+Tests another controller has announced are leased after the rest. Announcements
+that arrive after a test's window is leased do not reorder it.
+Only an accepted result can remove a pending obligation. A later failure can
+reopen it before completion.
+
+Discovery uses pytest's effective ini settings, plugin settings and command-line
+overrides. Other sections of a project configuration file affect the graph
+only when execution actually consumes the file.
+
+Workers report setup, body and cleanup separately. A body result can be
+published while a shared fixture remains open. A failed required teardown
+fails each aggregate that consumed the fixture. When a body already has
+accepted evidence and the run has acquired no resource for it, the native
+plan can omit its setup and cleanup obligations.
+
+Testmon captures actual project source and runtime reads. On a Git checkout,
+the controller pins clean files by Git object identity and validates observed
+reads against the immutable blob when needed. A changed such read binds a new
+input. Installed-package records follow their own source: a module that
+imports an installed package depends on that package's record.
+Files in `site-packages` that no installed distribution lists, such as the hook
+`uv venv` writes, a hand-written `.pth` file or `sitecustomize.py`, are
+fingerprinted by content as part of the environment. A change to one reruns the
+tests. A `.pth` file that holds a checkout's absolute path, and that no
+distribution lists, keeps checkouts from sharing results. Unresolved ambient
+inputs can accompany results from this execution as run-local evidence, which
+a later run cannot use to skip work. A test failure is a result, not a
+transport failure. A run whose terminal result cannot be confirmed reports
+that separately from pytest's case results.
+
+#### Client modules
+
+The graph client is one package per responsibility. A package imports only
+packages in rows below its own, and `uv run lint-imports` checks that.
+
+| Package | Responsibility |
+| --- | --- |
+| `testmon.app` | The pytest plugin that composes the packages below |
+| `testmon.recovery` | Stand-ins for unchanged files, and running reused tests when the service is lost |
+| `testmon.scheduling` | Leasing tests, and xdist dispatch in xdist's distribution modes |
+| `testmon.discovery` | Declaring the questions of what was collected |
+| `testmon.run` | Opening, completing and cancelling a run |
+| `testmon.plan` | The resumable plan stream and what it says about each file |
+| `testmon.evidence` | Turning phase reports into published observations |
+| `testmon.run_api` | The eight run-scoped API 1.2 operations |
+| `testmon.import_graph` | The import-time behaviour each test depends on |
+| `testmon.revision` | Checkout pinning, pytest configuration and installed packages |
+| `testmon.consumption` | What a test phase read |
+| `testmon.python_code` | Python definitions, observed functions and import resolution |
+| `testmon.http` | Authenticated requests, pages and problem details |
+| `testmon.read_guard` | Marking the client's own reads |
+| `testmon.graph` | Canonical content-addressed nodes |
+
+The client uses authenticated HTTP, bounded retries of idempotent requests,
+and one SSE stream per controller. Graph exchange sends only requested
+objects. Page cursors and event positions are opaque. After interruption the
+controller resumes from its last applied event. It refreshes the plan if the
+position has expired. Workers use the controller's run and do not fetch or
+maintain their own plan.
+
+For a development receiver implementing API 1.2, run the native smoke
+from this checkout and pass a project key file.
+
+```sh
+python experiments/native_graph_smoke.py \
+  --url http://127.0.0.1:56036 \
+  --api-key-file /path/to/test-project-key
 ```
 
-Adding or removing a matching tracked path changes the inventory input.
-Untracked paths leave it unchanged. Use `read_text` for the contents of each
-returned file.
+The smoke uses a temporary checkout and exercises ordinary pytest and xdist,
+a branch switching between file inputs, an accepted warm manifest, and a
+required shared teardown failure. It makes no application changes.
 
-### Collaborative results with xdist
+A crash does not retry the crashed item or certify the dead worker's cleanup.
 
-When remote Testmon selection is active and pytest uses xdist's
-`--dist loadfile`, the controller checks upcoming tests for completed results
-from other live sessions. It matches observed inputs, keeps each file on one
-worker, and runs ready work without waiting for another session. Reuse does
-not require a runner profile or a second collection. An explicit full run
-continues to execute all selected pytest items. Tests restored by collection
-hooks and tests carrying `# testmon: always-run` execute even when a result
-matches. Observed checkout file reads and directory listings enter the graph.
-An observed subprocess, connection, or untracked external read during
-execution leaves the result incomplete for reuse.
+Run the native worker-loss control with
+`python experiments/native_recovery_smoke.py --url URL --api-key-file PATH`.
 
-Workers release coverage and import data after xdist sends each report.
-If a shared fixture is still open, the controller writes the waiting result
-to a compressed temporary file. It reads results back in batches after
-teardown and closes the file when the backlog drains or pytest exits.
-The controller uses an unnamed SQLite scratch file so it can recycle space
-for each released record. Only the server stores reusable history.
+#### Measurements
 
-In ordinary live v2 sessions, Python and the pytest runner and plugin
-versions identify the environment. Testmon tracks application packages as
-inputs to the tests that use them. The controller hashes the resolved
-top-level package, including native extensions and data files, and includes
-the versions of its declared dependencies. It also checks for missing
-optional imports. An explicit `--testmon-env` still separates histories, so
-use a stable value across compatible installations. Sessions without live
-capture keep the installed-package list in their environment key.
+**Reuse between two runs that start together** depends on the lease horizon,
+the number of tests leased ahead of execution (512). Two runs of the same 2,000
+tests with 500 ms bodies, 16 workers each, against a stand-in service that
+answers at once and whose leases cost nothing. At most 2,000 test runs can be
+reused between the two. One pair per row, load average 3 to 6.
 
-Testmon follows imports in covered code, including shared fixtures and
-literal calls to `import_module`. A dynamic import with an unresolved name
-prevents reuse. Use `# testmon: always-run` for tests that depend on custom
-loaders, undeclared dependencies accessed only inside third-party code, or
-external state read by native code. Workers must use the controller's
-installation.
+| `--dist` | lease horizon | worker queue | reused |
+| --- | --- | --- | --- |
+| `loadfile` | 512 | 32 | 1,025 (51%) |
+| `load` | 512 | 32 | 777 (39%) |
+| `load` | 64 | 32 | 1,411 (71%) |
+| `loadfile` | 64 | 32 | 1,289 (64%) |
+| `load` | 512 | 2 | 1,196 (60%), with 11 to 15 worker-seconds idle |
 
-For live v2 sessions over directories with local xdist workers, Testmon assigns each file to
-one worker for collection and execution. It combines the workers' collections
-before scheduling tests. A replacement worker recollects its predecessor's
-files and finishes the remaining tests. Pytest retains the worker crash in its
-results. Collection hooks see the files assigned to their worker. Targeted
-file or test invocations keep standard xdist collection.
+At 512, about 390 answers per run arrive for tests already leased; at 64, 30
+to 100. A real service's leases are not free, so the horizon is unchanged
+until it is measured there.
 
-Package inputs include imports referenced by collection hooks in the test
-module and its ancestor conftest files. For example, changing an installed
-list used by `pytest_generate_tests` can introduce a new failing case.
-The new input policy starts a fresh history once because old observations
-lack these edges. Later library upgrades use the recorded dependencies.
+**Two cold runs started together share little** until the service accepts results
+faster. A run can only reuse what the other has published. Two runs of 3,000 tests,
+4 workers each, started together against an API 1.9.0 service in local containers,
+a new server for each pair, one pair per row:
 
-A complete collection stores a digest of each test file and its discovered
-test IDs in the project's existing session attributes. Later checkouts can
-skip importing the file when the digest matches, the dependency graph is
-unchanged and every known case is stable. A new file still goes through
-pytest. Missing discovery metadata causes collection. A concurrent writer
-can replace the latest digest and cost a later run a cache hit.
+| Test body | Bodies run, of 6,000 | Wall | Published per run |
+| --- | --- | --- | --- |
+| 10 ms | 5,667 | 73 s | about 42 tests/s |
+| 100 ms | 4,556 | 86 s | about 28 tests/s |
 
-A shared fixture can keep a result pending until its finalizer runs. The
-controller shares identical dependency records, releases finalizer inputs
-when no test needs them and publishes at most 250 results per batch.
+One observations request took about 0.6 s plus 7 ms per test in it, and slowed
+further as the server held more results. These figures describe this server
+release; they are to be measured again on the next one.
 
-The controller confirms results skipped through the live lookup before
-reporting success. Testmon records passes for reuse once pytest has reported
-their setup, call, teardown, and shared fixture finalizers.
+**An unchanged run**, 2,000 tests in 100 files against an API 1.9.0 service in
+local containers, 8 workers, one measurement each:
+
+| Mode | Requests | Sent | Received | Wall |
+| --- | --- | --- | --- | --- |
+| default | 4 | 1.6 KB | 1.1 KB | 5.2 s |
+| `--testmon-list-reused` | 19 | 290 KB | 4.8 MB | 8.2 s |
+
+#### Known limitation: pytest live logging
+
+pytest's live logging (`--log-cli-level`) is not safe with records from
+background threads, and Testmon uploads on background threads. Log lines can go
+missing, and pytest can stop with `OSError: [Errno 9] Bad file descriptor`
+([pytest#13693](https://github.com/pytest-dev/pytest/issues/13693),
+[pytest#15589](https://github.com/pytest-dev/pytest/issues/15589)). Use
+`--log-file` to keep a log, with `--log-file-mode=a` under xdist.

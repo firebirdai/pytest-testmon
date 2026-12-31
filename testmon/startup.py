@@ -1,9 +1,10 @@
-"""Measure pytest startup on the controller without instrumenting each test."""
+"""Measure startup and summarize worker phases on the pytest controller."""
 
 import os
 import sys
 from contextlib import contextmanager
-from time import monotonic
+from dataclasses import dataclass, field
+from time import monotonic, time_ns
 
 import pytest
 
@@ -48,7 +49,70 @@ def start_tracing(config, start_time):
     timing.phase("testmon.environment")
     config.pluginmanager.register(timing)
     config.add_cleanup(timing.close)
+    config.pluginmanager.register(WorkerTimings(timing))
     return timing
+
+
+@dataclass
+class PhaseWindow:
+    started: int = field(default_factory=time_ns)
+    seconds: dict[str, float] = field(default_factory=dict)
+    counts: dict[str, int] = field(default_factory=dict)
+    longest: float = 0
+    phase: str = ""
+    case: str = ""
+
+    def add(self, report):
+        phase = report.when
+        self.counts[phase] = self.counts.get(phase, 0) + 1
+        self.seconds[phase] = self.seconds.get(phase, 0.0) + report.duration
+        if report.duration > self.longest:
+            self.longest = report.duration
+            self.phase = phase
+            # Parameter values may contain private inputs.
+            self.case = report.nodeid.partition("[")[0]
+
+
+class WorkerTimings:
+    """Emit one interval per reporting worker, without retaining report objects."""
+
+    def __init__(self, timing):
+        self.timing = timing
+        self.windows: dict[str, PhaseWindow] = {}
+
+    def pytest_runtest_logreport(self, report):
+        worker = getattr(report, "worker_id", "local")
+        if worker not in self.windows:
+            self.windows[worker] = PhaseWindow(
+                started=int(report.start * 1_000_000_000)
+            )
+        window = self.windows[worker]
+        window.add(report)
+        if time_ns() - window.started >= 60_000_000_000:
+            self.flush(worker)
+
+    def flush(self, worker):
+        window = self.windows.pop(worker, None)
+        if window is None:
+            return
+        fields = {
+            "worker": worker,
+            "pytest.longest.phase": window.phase,
+            "pytest.longest.case": window.case,
+            "pytest.longest.seconds": window.longest,
+        }
+        for phase in ("setup", "call", "teardown"):
+            fields[f"pytest.{phase}.reports"] = window.counts.get(phase, 0)
+            fields[f"pytest.{phase}.seconds"] = window.seconds.get(phase, 0.0)
+        self.timing.span("pytest.worker.phases", window.started, **fields).end()
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node):
+        self.flush(node.gateway.id)
+
+    def pytest_sessionfinish(self):
+        for worker in tuple(self.windows):
+            self.flush(worker)
 
 
 class Startup:

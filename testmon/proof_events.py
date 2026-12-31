@@ -22,6 +22,7 @@ from uuid import uuid4
 import pytest
 from _pytest.junitxml import mangle_test_address
 
+from testmon.evidence import SharedFixtureReports
 from testmon.proof_manifest import expand_file_manifests, valid_manifest
 
 
@@ -65,39 +66,6 @@ def checkout_matches(root: Path, revision: str) -> bool:
         )
     except (OSError, subprocess.SubprocessError):
         return False
-
-
-class SharedFixtureReports:
-    def __init__(self):
-        self.active = {}
-        self.closed = []
-
-    def pytest_fixture_post_finalizer(self, fixturedef):
-        if identity := self.active.pop(fixturedef, None):
-            self.closed.append(identity)
-
-    @pytest.hookimpl(hookwrapper=True)
-    def pytest_runtest_makereport(self, item, call):
-        outcome = yield
-        # xdist carries custom report attributes back to the proof publisher.
-        report = outcome.get_result()
-        if call.when != "teardown":
-            request = getattr(item, "_request", None)
-            fixtures = getattr(request, "_fixture_defs", {})
-            identities = []
-            for fixture in fixtures.values():
-                if fixture.scope != "function":
-                    if fixture.cached_result is None:
-                        # A fixture lifetime we could not observe must not release proofs.
-                        identities.append(uuid4().hex)
-                    else:
-                        if fixture not in self.active:
-                            self.active[fixture] = uuid4().hex
-                        identities.append(self.active[fixture])
-            if identities:
-                report.testmon_required_fixtures = identities
-        if self.closed:
-            report.testmon_closed_fixtures, self.closed = self.closed, []
 
 
 class ProofEvents:
