@@ -4,25 +4,13 @@ from testtorrent.lib.graph import Node, group
 
 
 def dependencies(checkout, slots: set[str], closure: Node, into: dict) -> Node:
-    """The direct reads beside the shared closure of the imports.
-
-    A witness of something absent has to be a direct member, where the server
-    looks for it.
-    """
-    members = {
-        "closure": closure.id,
-        checkout.packages.value["slot"]: checkout.packages.id,
-    }
+    """The direct reads beside the shared closure of the imports."""
+    packages = checkout.packages
+    members = {"closure": closure.id, packages.value["slot"]: packages.id}
     into[closure.id] = closure
-    into[checkout.packages.id] = checkout.packages
-    for role, target in closure.edges:
-        if role.startswith("source:"):
-            members[role] = target
+    into[packages.id] = packages
     for slot in slots:
-        node, witness = checkout.read(slot)
+        node = checkout.read(slot)
         into[node.id] = node
         members[slot] = node.id
-        if witness is not None:
-            into[witness.id] = witness
-            members[f"source:{slot}"] = witness.id
     return group("dependencies", members, into)

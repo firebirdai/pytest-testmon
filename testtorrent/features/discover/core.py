@@ -30,10 +30,7 @@ def closure_of(checkout, slots: set[str], into: dict[str, Node]) -> Node:
     """One node for everything importing read: the same imports, the same node."""
     members = {}
     for slot in slots:
-        node, witness = checkout.read(slot)
+        node = checkout.read(slot)
         into[node.id] = node
         members[slot] = node.id
-        if witness is not None:
-            into[witness.id] = witness
-            members[f"source:{slot}"] = witness.id
     return group("closure", members, into)

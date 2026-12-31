@@ -53,9 +53,10 @@ def test_a_test_that_took_the_other_branch_reports_the_newly_read_things_with_it
     assert checkout.run() == (0, 1), checkout.output
 
 
-def test_something_a_test_looked_for_and_did_not_find_is_part_of_what_it_read(
+def test_a_test_that_looked_for_a_name_and_did_not_find_it_has_read_that_name_as_absent(
     checkout, monkeypatch
 ):
+    """A difference in names it never looked for changes nothing."""
     checkout.write(
         "test_absent.py",
         """
@@ -67,7 +68,10 @@ def test_something_a_test_looked_for_and_did_not_find_is_part_of_what_it_read(
             os.environ.get("PROBE_VALUE")
         """,
     )
+    monkeypatch.setenv("NEVER_LOOKED_FOR_1", "one job")
     assert checkout.run() == (0, 1), checkout.output
+    monkeypatch.delenv("NEVER_LOOKED_FOR_1")
+    monkeypatch.setenv("NEVER_LOOKED_FOR_2", "another pull request")
     assert checkout.run() == (0, 0), checkout.output
 
     monkeypatch.setenv("PROBE_VALUE", "here")

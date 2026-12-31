@@ -287,6 +287,9 @@ def pytest_cmdline_main(config):
     session.open()
     board = session.view and Board(session.view, session.name)
     if session.view:
+        # What this process's conftests set is theirs to set again in a peer.
+        os.environ.clear()
+        os.environ.update(STARTED)
         os.environ[PINNED] = session.view.root
     try:
         return run_peers(config, board)

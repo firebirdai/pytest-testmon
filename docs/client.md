@@ -17,6 +17,7 @@ The launcher pins the checkout's inputs once. A peer process is handed the pinne
 Pinning sends only the nodes the server lacks; on a checkout the server has mostly seen, that is the changed files.
 
 - A peer imports only the files it runs.
+- A peer starts with the environment the launcher started with.
 - Two peers never both start a file while another file is unstarted.
 - A file already answered is imported by nobody.
 - A peer that dies loses only its current batch; another peer picks it up after the lease expires.
@@ -41,7 +42,7 @@ Notes what each test reads while it runs, using `lib/fingerprint`.
 
 - A test that read one config key is not rerun when a sibling key changes.
 - A test that took the other branch reports the newly read things with its result.
-- Something a test looked for and did not find is part of what it read.
+- A test that looked for a name and did not find it has read that name as absent; a difference in names it never looked for changes nothing.
 
 Holds: the reads of the test now running.
 

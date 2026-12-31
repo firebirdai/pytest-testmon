@@ -187,3 +187,30 @@ def test_pinning_sends_only_the_nodes_the_server_lacks_on_a_seen_checkout_the_ch
     assert checkout.run(*PEERS) == (0, 0), checkout.output
 
     assert sent == {"file:unread.txt"}
+
+
+def test_a_peer_starts_with_the_environment_the_launcher_started_with(checkout):
+    checkout.write(
+        "conftest.py",
+        """
+        import os
+
+        os.environ.setdefault("SET_BY_A_CONFTEST", "yes")
+        # As readline does with LINES and COLUMNS: behind os.environ's back.
+        os.putenv("SET_BY_A_LIBRARY", "yes")
+        """,
+    )
+    checkout.write(
+        "test_env.py",
+        """
+        import os
+
+
+        def test_env():
+            record()
+            os.environ.get("NOT_SET_ANYWHERE")
+        """,
+    )
+    assert checkout.run(*PEERS) == (0, 1), checkout.output
+
+    assert checkout.run(*PEERS) == (0, 0), checkout.output

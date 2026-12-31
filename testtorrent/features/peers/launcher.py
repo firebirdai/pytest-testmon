@@ -120,6 +120,8 @@ class Launcher:
                 capture_output=True,
                 text=True,
                 errors="replace",
+                # A library's putenv is inherited unless the environment is named.
+                env=dict(os.environ),
             )
             with self.lock:
                 self.finished(batch, done, report)
