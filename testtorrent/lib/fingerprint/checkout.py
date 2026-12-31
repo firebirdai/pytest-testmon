@@ -1,10 +1,7 @@
 """The checkout as graph nodes, and a read slot as the input node it names.
 
 A slot is ``file:``, ``code:`` (a module without its function bodies),
-``def:path#/name``, ``key:path#/name``, ``dir:folder/.`` or ``env:``. A slot split at ``/``
-is the path of edge roles to its node from the input root: that is how the server
-looks a name up, and a name that is not there is absent. No slot's path leads on
-to another's, and a file's definitions have a level of their own.
+``def:path#name``, ``key:path#name``, ``dir:`` or ``env:``. An input is named by its slot; a name that is not there is absent.
 """
 
 import ast
@@ -17,7 +14,7 @@ from hashlib import sha256
 from importlib import metadata
 from pathlib import Path
 
-from testtorrent.lib.graph import Node
+from testtorrent.lib.graph import Node, group
 
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 # Set by pytest and pytest-xdist for their own processes, never by the job.
@@ -29,19 +26,6 @@ def input_node(slot: str, data: bytes | None) -> Node:
     if data is not None:
         value |= {"presence": "present", "digest": sha256(data).hexdigest()}
     return Node.of("input", value)
-
-
-def key_slot(path: str, key: str) -> str:
-    """A key may hold a slash, which would otherwise read as a level of the tree."""
-    return f"key:{path}#/{key.replace('%', '%25').replace('/', '%2F')}"
-
-
-def directory(members: dict[str, str], into: dict[str, Node]) -> Node:
-    """A level of the input tree. Never paged: the server follows one role a level."""
-    value = {"purpose": "input", "count": len(members)}
-    node = Node.of("group", value, members.items())
-    into[node.id] = node
-    return node
 
 
 def definitions(source: bytes):
@@ -115,10 +99,10 @@ class Checkout:
                         f"code:{name}", skeleton.encode()
                     )
                 for function, body in bodies.items():
-                    slot = f"def:{name}#/{function}"
+                    slot = f"def:{name}#{function}"
                     found[slot] = input_node(slot, body.encode())
             for key, value in config_keys(name, data or b"").items():
-                slot = key_slot(name, key)
+                slot = f"key:{name}#{key}"
                 found[slot] = input_node(slot, json.dumps(value, default=str).encode())
             self.files[name] = found
         return self.files[name]
@@ -147,7 +131,7 @@ class Checkout:
     def listing(self, folder: str) -> Node:
         entries = self.folders.get(folder)
         data = None if entries is None else "\0".join(entries).encode()
-        return input_node(f"dir:{folder}/.", data)
+        return input_node(f"dir:{folder}", data)
 
     def variable(self, name: str) -> Node:
         value = self.environment.get(name)
@@ -159,25 +143,13 @@ class Checkout:
         nodes += [self.listing(folder) for folder in self.folders]
         nodes += [self.variable(name) for name in self.environment]
         nodes.append(self.packages)
-        tree: dict = {}
+        slots = {}
         for node in nodes:
-            if node.value["presence"] == "absent":
-                continue
-            into[node.id] = node
-            *above, leaf = node.value["slot"].split("/")
-            level = tree
-            for part in above:
-                level = level.setdefault(part, {})
-            level[leaf] = node.id
-
-        def build(level: dict) -> Node:
-            members = {
-                role: entry if isinstance(entry, str) else build(entry).id
-                for role, entry in level.items()
-            }
-            return directory(members, into)
-
-        return build(tree)
+            if node.value["presence"] == "present":
+                into[node.id] = node
+                slots[node.value["slot"]] = node.id
+        scope = group("checkout", slots, into)
+        return group("input", {"checkout": scope.id}, into)
 
     def read(self, slot: str) -> Node:
         """The input node a slot names now, absent if the checkout has none."""
@@ -187,6 +159,6 @@ class Checkout:
                 return self.packages
             return self.variable(rest)
         if kind == "dir":
-            return self.listing(rest.removesuffix("/."))
+            return self.listing(rest)
         name = rest.partition("#")[0]
         return self.parts(name).get(slot) or input_node(slot, None)

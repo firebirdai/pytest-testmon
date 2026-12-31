@@ -14,6 +14,8 @@ Names things by the hash of their content and links parents to children.
 Reads and holds: the nodes it is asked about. Nothing is kept between calls.
 Solution: Git objects; the Merkle tree of BitTorrent v2 (BEP 52). Hash from the standard library.
 
+- An input tree is a scope group, then `page:` groups by the hex digits of sha256 of the slot, and the edge to the input node has the slot as its role.
+
 ## store (server)
 
 Everything that touches Fluree. Four operations:
@@ -56,6 +58,7 @@ Solution: at-least-once delivery with idempotent writes; `urllib3` retry in the 
 Records what a piece of code read while it ran: files opened, modules imported, functions entered, config keys looked up, environment variables read.
 
 - The result is a set of graph nodes, as small as can be observed reliably: a key in a config file where the lookup is seen, otherwise the file.
+- An input is named by its slot.
 - What was read becomes the inputs of the question. An edit to something not read does not change the question.
 
 Reads and holds: the reads of the test now running. Sent with its result, then dropped.

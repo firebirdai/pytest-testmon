@@ -42,6 +42,7 @@ Notes what each test reads while it runs, using `lib/fingerprint`.
 
 - A test that read one config key is not rerun when a sibling key changes.
 - A test that took the other branch reports the newly read things with its result.
+- An input is named by its slot.
 - A test that looked for a name and did not find it has read that name as absent; a difference in names it never looked for changes nothing.
 
 Holds: the reads of the test now running.

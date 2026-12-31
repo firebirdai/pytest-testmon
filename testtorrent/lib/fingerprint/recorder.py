@@ -12,8 +12,6 @@ from pathlib import Path
 
 from coverage import Coverage
 
-from testtorrent.lib.fingerprint.checkout import key_slot
-
 
 def reads_source(frame) -> bool:
     """Whether the import system, not the code under test, is opening a source."""
@@ -31,15 +29,15 @@ class Tracked(dict):
         self.recorder, self.name = recorder, name
 
     def __getitem__(self, key):
-        self.recorder.add(key_slot(self.name, key))
+        self.recorder.add(f"key:{self.name}#{key}")
         return super().__getitem__(key)
 
     def get(self, key, default=None):
-        self.recorder.add(key_slot(self.name, key))
+        self.recorder.add(f"key:{self.name}#{key}")
         return super().get(key, default)
 
     def __contains__(self, key):
-        self.recorder.add(key_slot(self.name, key))
+        self.recorder.add(f"key:{self.name}#{key}")
         return super().__contains__(key)
 
     def whole(method):
@@ -170,7 +168,7 @@ class Recorder:
             for label, ran in lines.items():
                 slots[label].add(f"code:{name}")
                 slots[label] |= {
-                    f"def:{name}#/{function}"
+                    f"def:{name}#{function}"
                     for span, function in self.spans[name]
                     if not ran.isdisjoint(span)
                 }

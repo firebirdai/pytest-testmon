@@ -1,5 +1,14 @@
 """The behaviours of ``features/record``, named by their sentences in docs/client.md."""
 
+from hashlib import sha256
+
+from testtorrent.lib.graph import Node
+
+
+def canonical_id(node):
+    edges = [(edge["role"], edge["target"]) for edge in node["edges"]]
+    return Node.of(node["kind"], node["value"], edges).id
+
 
 def test_a_test_that_read_one_config_key_is_not_rerun_when_a_sibling_key_changes(
     checkout,
@@ -76,3 +85,67 @@ def test_a_test_that_looked_for_a_name_and_did_not_find_it_has_read_that_name_as
 
     monkeypatch.setenv("PROBE_VALUE", "here")
     assert checkout.run() == (0, 1), checkout.output
+
+
+def test_an_input_is_named_by_its_slot(checkout, monkeypatch):
+    """A file, a function, a folder and a variable, each under its own name."""
+    checkout.write("data/values.txt", "one\n")
+    checkout.write("shared.py", "def value():\n    return 1\n")
+    checkout.write(
+        "test_slots.py",
+        """
+        import os
+        from pathlib import Path
+
+        import shared
+
+
+        def test_slots():
+            record()
+            Path("data/values.txt").read_text()
+            os.listdir("data")
+            os.environ.get("PROBE_VALUE")
+            shared.value()
+        """,
+    )
+    monkeypatch.setenv("PROBE_VALUE", "here")
+
+    assert checkout.run() == (0, 1), checkout.output
+
+    slots = {
+        node["value"]["slot"]
+        for node in checkout.service.nodes()
+        if node["kind"] == "input"
+    }
+    assert {
+        "file:data/values.txt",
+        "dir:data",
+        "env:PROBE_VALUE",
+        "def:shared.py#value",
+    } <= slots, slots
+    assert checkout.run() == (0, 0), checkout.output
+
+
+def test_an_input_tree_is_a_scope_group_then_pages_by_the_hash_of_the_slot(checkout):
+    for number in range(200):
+        checkout.write(f"data/{number}.txt", f"{number}\n")
+    checkout.write("test_one.py", "def test_one():\n    record()\n")
+
+    assert checkout.run() == (0, 1), checkout.output
+
+    nodes = {}
+    for node in checkout.service.nodes():
+        edges = {edge["role"]: edge["target"] for edge in node["edges"]}
+        nodes[canonical_id(node)] = node, edges
+    (root,) = [
+        edges
+        for node, edges in nodes.values()
+        if node["kind"] == "group" and node["value"]["purpose"] == "input"
+    ]
+    at, (slot,) = nodes[root["checkout"]][1], ["file:data/7.txt"]
+    for digit in sha256(slot.encode()).hexdigest():
+        if slot in at:
+            break
+        at = nodes[at[f"page:{digit}"]][1]
+    assert nodes[at[slot]][0]["value"]["slot"] == slot
+    assert checkout.run() == (0, 0), checkout.output
