@@ -46,7 +46,7 @@ class Discovery:
             resolved = (self.config.invocation_params.dir / path).resolve()
             if not resolved.is_relative_to(root):
                 raise pytest.UsageError(
-                    "Testmon discovery needs paths within the pinned checkout"
+                    "TestTorrent discovery needs paths within the pinned checkout"
                 )
             relative = resolved.relative_to(root)
             if resolved.is_dir():
@@ -210,7 +210,7 @@ class Discovery:
                     inputs = [("test-source", source.id)] if source is not None else []
                     inputs.append(("configuration", self.configuration.id))
                     inputs.extend(closure.declared)
-                    if not closure.complete or not self.reuses:
+                    if not closure.complete or not self.shares:
                         assert self.run.inputs.runtime_context is not None
                         inputs.append(
                             ("scope:runtime", self.run.inputs.runtime_context.id)
@@ -251,7 +251,7 @@ class Discovery:
                         ],
                     )
                     LOG.debug(
-                        "Testmon aggregate goal %s",
+                        "TestTorrent aggregate goal %s",
                         json.dumps(
                             {"case": case, "question": aggregate.id},
                             separators=(",", ":"),
@@ -319,7 +319,7 @@ class Discovery:
     def _run_unshared(self, path: str, cases: list[str], declarations: dict) -> None:
         """Execute a file's cases without leasing or publishing their answers."""
         LOG.warning(
-            "Testmon runs %s without sharing: its accepted discovery "
+            "TestTorrent runs %s without sharing: its accepted discovery "
             "lists different import inputs",
             path,
         )

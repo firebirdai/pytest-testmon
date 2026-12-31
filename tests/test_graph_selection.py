@@ -98,15 +98,19 @@ def test_a_repeated_selective_run_runs_nothing(project, selection):
 
 
 @pytest.mark.parametrize("selection", SELECTIONS.values(), ids=SELECTIONS)
-def test_a_selective_run_without_forceselect_proves_nothing_it_left_out(
-    project, selection
-):
+def test_a_selective_run_without_forceselect_publishes_what_it_ran(project, selection):
     suite(project, left="assert False")
     assert project.run(*selection) == (0, 2)
 
-    code, _ran = run(project)
+    assert run(project) == (1, 1)
 
-    assert code == 1
+
+def test_a_run_that_selects_nothing_publishes_and_still_runs_all(project):
+    suite(project)
+    assert project.run("--testmon-noselect") == (0, 3)
+
+    assert run(project) == (0, 0)
+    assert project.run("--testmon-noselect") == (0, 3)
 
 
 def test_a_test_a_stopped_run_never_reached_is_not_proven(project):

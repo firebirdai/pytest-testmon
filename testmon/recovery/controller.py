@@ -98,7 +98,7 @@ class Recovery:
             reason = (
                 FILE_REUSED
                 if path in self.unread
-                else f"reused by Testmon: {count} tests in this file have a recorded pass"
+                else f"reused by TestTorrent: {count} tests in this file have a recorded pass"
             )
             self._report_reused(f"{path}::{path}", (path, None, path), reason)
 
@@ -157,7 +157,7 @@ class Recovery:
         if terminal is not None:
             terminal.ensure_newline()
             terminal.write_line(
-                "Testmon: these were reused, but the service no longer shows them as "
+                "TestTorrent: these were reused, but the service no longer shows them as "
                 "passed, and they can no longer run here. Run them again:",
                 red=True,
             )
@@ -171,7 +171,7 @@ class Recovery:
         if terminal is None:
             return
         line = (
-            f"Testmon: the service is unavailable ({self.outage}); "
+            f"TestTorrent: the service is unavailable ({self.outage}); "
             "this run was not published"
         )
         if kept := len(self.reused_cases) + len(self.unimported):

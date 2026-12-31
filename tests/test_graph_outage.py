@@ -17,7 +17,7 @@ PHASES = {
     "mid-run results": ("observations", 2),
     "completion": ("completion", 1),
 }
-UNAVAILABLE = "Testmon: the service is unavailable"
+UNAVAILABLE = "TestTorrent: the service is unavailable"
 JUNIT = "--junitxml=../junit.xml"
 
 

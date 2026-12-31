@@ -1,4 +1,4 @@
-"""Authenticated HTTP transport and execution resources for Testmon v2."""
+"""Authenticated HTTP transport and execution resources for TestTorrent v2."""
 
 import json
 import socket
@@ -9,6 +9,7 @@ from contextlib import contextmanager, nullcontext, suppress
 from testmon.graph import ProtocolError
 from testmon.http.problem import Problem
 from threading import Lock
+from time import monotonic, sleep
 from typing import TypeVar
 from urllib.parse import urlsplit
 from urllib3.util import Retry, Timeout
@@ -18,6 +19,9 @@ from urllib3.util import Retry, Timeout
 READ_TIMEOUT = 60
 
 
+RETRYABLE = (408, 429, 500, 502, 503, 504)
+
+
 # Short and bounded: a run does not wait long for a service it can do without.
 REQUIRED = Retry(
     total=3,
@@ -25,7 +29,7 @@ REQUIRED = Retry(
     other=0,
     redirect=0,
     allowed_methods={"GET", "POST", "PUT", "DELETE"},
-    status_forcelist=(408, 429, 500, 502, 503, 504),
+    status_forcelist=RETRYABLE,
     backoff_factor=0.25,
     backoff_jitter=0.25,
     backoff_max=2,
@@ -55,10 +59,10 @@ class ResourceError(SessionError):
         try:
             self.problem = None if raw is None else Problem.parse(raw, status)
         except ProtocolError:
-            # A proxy's own error page is not a Testmon problem.
+            # A proxy's own error page is not a TestTorrent problem.
             self.problem = None
         detail = self.problem.detail if self.problem is not None else f"HTTP {status}"
-        super().__init__(f"Testmon v2 {operation}: {detail}")
+        super().__init__(f"TestTorrent {operation}: {detail}")
 
 
 def unavailable(error: Exception) -> bool:
@@ -91,6 +95,9 @@ def result_batches(
 
 class ApiSession:
     file_created = False
+    # How long an open run keeps sending a request the service has not answered.
+    # Identical requests have one effect, so a result is kept until it arrives.
+    retry_seconds = 0.0
 
     def use(self, capabilities):
         """Keep the JSON-RPC transport when a store opens its execution."""
@@ -115,7 +122,7 @@ class ApiSession:
             or endpoint.query
             or endpoint.fragment
         ):
-            raise SessionError("Expected an HTTP(S) Testmon base URL")
+            raise SessionError("Expected an HTTP(S) TestTorrent base URL")
         self._pool = urllib3.PoolManager(
             timeout=Timeout(connect=timeout, read=self._read_timeout)
         )
@@ -131,13 +138,15 @@ class ApiSession:
     def separate_connection(
         self, timeout: float, *, read_timeout: float | None = None
     ) -> "ApiSession":
-        return ApiSession(
+        session = ApiSession(
             self._url,
             self._headers["x-api-key"],
             timeout,
             read_timeout=read_timeout,
             timing=self._timing,
         )
+        session.retry_seconds = self.retry_seconds
+        return session
 
     def api_version(self) -> str:
         """The version the server's public OpenAPI document states; no key is sent."""
@@ -155,7 +164,7 @@ class ApiSession:
                 return ""
             return str(json.loads(response.data)["info"]["version"])
         except (OSError, urllib3.exceptions.HTTPError) as exc:
-            raise SessionError("Testmon service could not be reached") from exc
+            raise SessionError("TestTorrent service could not be reached") from exc
         except (ValueError, KeyError, TypeError):
             return ""
 
@@ -196,7 +205,7 @@ class ApiSession:
         size = len(body) if body is not None else 0
         if size > MAX_REQUEST_BYTES:
             raise SessionError(
-                f"Testmon v2 {operation} exceeds the 64 MiB request limit"
+                f"TestTorrent {operation} exceeds the 64 MiB request limit"
             )
         supplied = self._headers if headers is None else {**self._headers, **headers}
         span = (
@@ -208,14 +217,7 @@ class ApiSession:
         self.sent_bytes[operation] += size
         try:
             with span as traced:
-                response = self._pool.request(
-                    method,
-                    self._url.rstrip("/") + path,
-                    body=body,
-                    headers=traced,
-                    redirect=False,
-                    retries=REQUIRED if replayable else CONNECT_ONLY,
-                )
+                response = self._send(method, path, body, traced, replayable)
             self.received_bytes[operation] += len(response.data)
             if response.retries is not None:
                 self.retries[operation] += len(response.retries.history)
@@ -229,12 +231,34 @@ class ApiSession:
             return decoded
         except (OSError, urllib3.exceptions.HTTPError, ValueError) as exc:
             self.close()
-            raise SessionError(f"Testmon v2 {operation} could not complete") from exc
+            raise SessionError(f"TestTorrent {operation} could not complete") from exc
+
+    def _send(self, method, path, body, headers, replayable):
+        deadline = monotonic() + (self.retry_seconds if replayable else 0)
+        delay = 0.25
+        while True:
+            try:
+                response = self._pool.request(
+                    method,
+                    self._url.rstrip("/") + path,
+                    body=body,
+                    headers=headers,
+                    redirect=False,
+                    retries=REQUIRED if replayable else CONNECT_ONLY,
+                )
+                if response.status not in RETRYABLE or monotonic() >= deadline:
+                    return response
+            except (OSError, urllib3.exceptions.HTTPError):
+                if monotonic() >= deadline:
+                    raise
+                self._pool.clear()
+            sleep(delay)
+            delay = min(delay * 2, 2)
 
     @staticmethod
     def _relative(path: str) -> None:
         if not path.startswith("/v2/"):
-            raise SessionError("expected a relative Testmon v2 resource path")
+            raise SessionError("expected a relative TestTorrent resource path")
 
     @contextmanager
     def events(self, path: str, cursor: str | None):
@@ -272,11 +296,11 @@ class ApiSession:
                     raise ProtocolError("events resource did not return an SSE stream")
                 with self._event_lock:
                     if self._events_stopped:
-                        raise SessionError("Testmon event stream stopped")
+                        raise SessionError("TestTorrent event stream stopped")
                     self._event_response = response
                 yield response
         except (OSError, urllib3.exceptions.HTTPError) as exc:
-            raise SessionError("Testmon v2 event stream interrupted") from exc
+            raise SessionError("TestTorrent event stream interrupted") from exc
         finally:
             if response is not None:
                 with self._event_lock:

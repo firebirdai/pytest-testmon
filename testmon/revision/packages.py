@@ -157,7 +157,7 @@ def imported_packages(module: str) -> tuple[tuple[str, str | None], ...]:
 
 @contextmanager
 def _own_reads():
-    """Reading installed metadata is Testmon's doing, not the test's."""
+    """Reading installed metadata is TestTorrent's doing, not the test's."""
     token = reading_input.set(True)
     try:
         yield

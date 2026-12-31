@@ -27,7 +27,9 @@ def test_a_new_file_reads_no_manifest_and_counts_the_reused(project, workers):
     assert project.run(*workers) == (0, 7)
     project.write("test_new.py", "def test_n():\n    record()\n")
     assert project.run(*workers) == (0, 1)
-    assert "Testmon: 8 tests, 1 selected to run, 7 reused" in "\n".join(project.output)
+    assert "TestTorrent: 8 tests, 1 selected to run, 7 reused" in "\n".join(
+        project.output
+    )
 
 
 def test_an_edited_body_runs_its_file_alone(project):

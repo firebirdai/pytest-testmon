@@ -103,7 +103,9 @@ class Publisher:
                     self._settle(batch)
             except Exception as exc:
                 self.error = exc
-                LOG.error("Could not acknowledge Testmon observation batch: %s", exc)
+                LOG.error(
+                    "Could not acknowledge TestTorrent observation batch: %s", exc
+                )
             finally:
                 for _ in range(len(batch) + ended):
                     self.queue.task_done()
@@ -158,11 +160,11 @@ class Publisher:
                     "observation was not acknowledged for its submitted attempt"
                 )
             LOG.debug(
-                "Testmon observed %s %s", item.question.id, receipt["disposition"]
+                "TestTorrent observed %s %s", item.question.id, receipt["disposition"]
             )
             declaration = item.question.object["value"]
             LOG.debug(
-                "Testmon observation receipt %s",
+                "TestTorrent observation receipt %s",
                 json.dumps(
                     {
                         "case": declaration["parameters"].get("case"),

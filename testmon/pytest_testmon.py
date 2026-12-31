@@ -188,6 +188,11 @@ def pytest_addoption(parser):
     )
     parser.addini("tmnet_url", "URL of the testmon.net api server.")
     parser.addini("tmnet_api_key", "testmon api key")
+    parser.addini(
+        "testtorrent_retry_seconds",
+        "how long an open run resends a result the service has not taken",
+        default="60",
+    )
 
 
 def testmon_options(config):
@@ -472,7 +477,7 @@ def pytest_configure(config):
             )
             if not key:
                 raise pytest.UsageError(
-                    "TMNET_API_KEY is required for the collaborative Testmon service"
+                    "TMNET_API_KEY is required for the TestTorrent service"
                 )
             environment = config.getoption(
                 "environment_expression"

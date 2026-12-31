@@ -36,11 +36,19 @@ class GraphService:
         # At completion, forget what the test bodies answered and refuse.
         self.withdraws = False
         self.lease_delay = 0
+        # Send open runs, as the service's event feed does, what changed in their
+        # plan: an answered goal leaves it for the question that answered it.
+        self.streams = False
+        # Leave an open run's whole test unfinished when a peer answers its body.
+        self.holds_aggregates = False
+        self.versions = 0
         self.version = "1.9.0"
         # (request name, nth such request, failure) and what has happened so far.
         self.outage = None
         self.seen = Counter()
         self.down = None
+        # How many requests fail before the service is back, if it comes back.
+        self.recovers_after = None
         # Bodies whose setup or cleanup did not pass, and which of the two.
         self.owed = {}
         service = self
@@ -70,8 +78,11 @@ class GraphService:
                 if parts[-1] == "events":
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
-                    self.send_header("Content-Length", "0")
+                    with service.lock:
+                        event = service.news(parts[2]).encode()
+                    self.send_header("Content-Length", str(len(event)))
                     self.end_headers()
+                    self.wfile.write(event)
                     return
                 with service.lock:
                     status, reply = service.handle(
@@ -106,7 +117,45 @@ class GraphService:
             wanted, nth, failure = self.outage
             if name == wanted and self.seen[name] == nth:
                 self.down = failure
-        return self.down
+        down = self.down
+        if down is not None and self.recovers_after is not None:
+            self.recovers_after -= 1
+            if self.recovers_after <= 0:
+                self.down = self.outage = None
+        return down
+
+    def news(self, run_id):
+        run = self.runs.get(run_id)
+        if not self.streams or run is None or "shown" not in run:
+            return ""
+        before, since = run["shown"], run["version"]
+        planned = self.plan(run_id, run)
+        after = shown(planned)
+        if self.holds_aggregates:
+            for question, fragment in after.items():
+                value = self.nodes[question].object["value"]
+                if value.get("phase") == "aggregate" and fragment["state"] != "failed":
+                    fragment["state"] = "blocked"
+        changes = [
+            {"type": "upsert", "question": question, "fragment": fragment}
+            for question, fragment in after.items()
+            if before.get(question) != fragment
+        ] + [
+            {"type": "remove", "question": question}
+            for question in before
+            if question not in after
+        ]
+        if not changes:
+            return ""
+        self.show(run, planned)
+        delta = {"from": since, "version": run["version"], "changes": page(changes)}
+        return f"id: {run['version']}\nevent: plan\ndata: {json.dumps(delta)}\n\n"
+
+    def show(self, run, planned):
+        """What this run now holds of its plan, and the version it holds it at."""
+        run["shown"] = shown(planned)
+        self.versions += 1
+        run["version"] = planned["version"] = f"v{self.versions}"
 
     def close(self):
         self.server.shutdown()
@@ -128,7 +177,9 @@ class GraphService:
                 return 404, {"error": "not_found"}
             return 200, self.exchange(body)
         if route == "plan":
-            return 200, self.plan(run_id, run)
+            planned = self.plan(run_id, run)
+            self.show(run, planned)
+            return 200, planned
         if route == "attempts":
             planned = self._planned.get(run_id)
             if planned is None:
@@ -412,6 +463,12 @@ class GraphService:
                     )
             receipts.append({"attempt": item["attempt"], "disposition": disposition})
         return page(receipts)
+
+
+def shown(planned):
+    return {
+        change["question"]: change["fragment"] for change in planned["changes"]["data"]
+    }
 
 
 def page(data):

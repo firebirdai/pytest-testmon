@@ -7,7 +7,7 @@ import pytest
 
 pytest_plugins = ("pytester", "tests.graph_project")
 
-RECEIPT = "Testmon observation receipt "
+RECEIPT = "TestTorrent observation receipt "
 
 # The finalizers fail only while BREAK is set, which no binding covers.
 CONFTEST = """

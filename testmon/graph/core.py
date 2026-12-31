@@ -1,4 +1,4 @@
-"""Wire values shared by Testmon's collaborative v2 operations.
+"""Wire values shared by TestTorrent's collaborative v2 operations.
 
 Node addresses use the API 1.2 canonical format. A page cursor and an event
 cursor are opaque, independent service positions.

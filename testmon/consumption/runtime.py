@@ -1,4 +1,4 @@
-"""Record file reads and flag inputs not represented by a Testmon graph."""
+"""Record file reads and flag inputs not represented by a TestTorrent graph."""
 
 import os
 import re

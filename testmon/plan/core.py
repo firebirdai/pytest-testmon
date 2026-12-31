@@ -38,6 +38,8 @@ class Plan:
         self.position: Position | None = None
         self.fragments: dict[str, dict] = {}
         self.failed_observations: set[str] = set()
+        # Goals a later change replaced with the question that answered them.
+        self.answered_elsewhere: set[str] = set()
         self._lock = RLock()
         # Events of each kind received, and questions they showed as answered.
         self.signals: Counter[str] = Counter()
@@ -103,9 +105,12 @@ class Plan:
                         self._activity.clear()
                         self._expiry.clear()
                         self._exhausted.clear()
+                        self.answered_elsewhere.clear()
                     self._apply(self.fragments, Page(tuple(staged), None))
                     self._forget_resolved_activity(staged)
                     self._remember_failures(staged)
+                    if base is not None:
+                        self._note_replaced(staged)
                     self.position = consistent
                 return
             if page.next_cursor == cursor:
@@ -146,8 +151,29 @@ class Plan:
             )
             self._forget_resolved_activity(changes.data)
             self._remember_failures(changes.data)
+            self._note_replaced(changes.data)
             self.position = Position(version, event.id)
             return True
+
+    def _note_replaced(self, changes) -> None:
+        """A goal removed as another question passes was answered by a peer.
+
+        A change does not say which pass replaced which goal, so one that also
+        brings a failure shows nothing: those tests then run.
+        """
+        states = {change.get("fragment", {}).get("state") for change in changes}
+        if "failed" in states:
+            self.answered_elsewhere.clear()
+        elif "satisfied" in states:
+            self.answered_elsewhere.update(
+                change["question"] for change in changes if change["type"] == "remove"
+            )
+
+    def answered(self, question: str) -> bool:
+        """Whether the plan shows this goal as passed."""
+        if fragment := self.fragments.get(question):
+            return fragment.get("state") == "satisfied"
+        return question in self.answered_elsewhere
 
     def _record_activity(self, data: dict) -> None:
         question = data.get("question")

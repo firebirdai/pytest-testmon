@@ -25,14 +25,17 @@ head to [testmon.org](https://testmon.org/local/?ref=readme)
 Millions of CI jobs use testmon to make testing more efficient. To learn how
 to set it up, head to [testmon.org](https://testmon.org/ci/?ref=readme).
 
-### Collaborative Testmon
+### TestTorrent
+
+TestTorrent is pytest proof sharing: a client and a server. Its flags, ini options
+and environment variables keep their `testmon` and `tmnet` names for now.
 
 The PyPI quickstart above covers local selection. For collaboration install
 the Firebird build with graph API 1.2 support and check that
 `python -m pytest --help` lists `--tmnet-transport`. The server must support
 the same API before you switch a project.
 
-Install the client in the environment that runs pytest. Set the Testmon
+Install the client in the environment that runs pytest. Set the TestTorrent
 server's base URL in pytest configuration and provide the project key via the
 `TMNET_API_KEY` environment variable.
 
@@ -46,7 +49,7 @@ Use ordinary pytest arguments. The controller runs the collaborative protocol.
 #### What changes under `--tmnet`
 
 - **A test whose recorded pass applies does not run.** It is reported as skipped
-  with the reason `reused by Testmon`, in the terminal and in JUnit XML.
+  with the reason `reused by TestTorrent`, in the terminal and in JUnit XML.
 - **An unchanged file is not imported**, and is reported by file, not by test,
   so that a run costs what changed rather than what exists:
   - When nothing changed, each file is one skipped case named for the file. The
@@ -71,9 +74,10 @@ Use ordinary pytest arguments. The controller runs the collaborative protocol.
 - **Answers are shared across selections and reporting options.** `-m`, `-k`,
   `--deselect`, `-v`, `-q`, `-r`, `--junitxml`, `--tb`, `-x` and `--maxfail` do not
   change a test's answer, so a run reuses what another proved with different ones.
-  A test that was selected out is not proven. Pass `--testmon-forceselect` with
-  `-m` or `-k`: without it testmon disables selection, and that run's results are
-  not reused.
+  A test that was selected out is not proven.
+  A run that selects nothing (`--testmon-noselect`, or `-m`/`-k` without
+  `--testmon-forceselect`) runs every test it was asked for and shares what it
+  ran. It cannot replace an answer another run already published.
 - **Environment variables are not recorded inputs**, as in plain testmon. A
   recorded pass is reused when only an environment variable changed.
 - **`--testmon-list-reused`** (or `TESTMON_LIST_REUSED=1`) reports every reused
@@ -109,9 +113,10 @@ Use ordinary pytest arguments. The controller runs the collaborative protocol.
 #### How tests reach xdist workers
 
 Every worker collects the same files. The controller leases tests in windows of
-128, at most 512 beyond those already handed out, and keeps a queue of up to 32
-on each worker. A test that someone else has answered before it is handed out
-does not run. A worker does not sit idle waiting for a lease: while every lease
+128, at most 512 beyond those already handed out, and holds the queue: a worker
+has only the test it is running and the next one. A test that someone else
+answers while the controller holds it does not run; one already on a worker runs
+and repeats the answer. A worker does not sit idle waiting for a lease: while every lease
 so far has granted every test, it runs tests whose lease is still on its way,
 and their results are sent once it arrives. At most 16,384 tests wait for a
 lease this way. The first test reported as already answered ends it.
@@ -119,11 +124,16 @@ lease this way. The first test reported as already answered ends it.
 `--dist` keeps xdist's
 [documented modes](https://pytest-xdist.readthedocs.io/en/stable/distribution.html).
 Under `load` and `worksteal` any worker takes any test. Under `loadfile`,
-`loadscope` and `loadgroup` a whole file, scope or group goes to one worker and
-is never split; which worker is decided when it is handed out, and the largest
+`loadscope` and `loadgroup` a whole file, scope or group belongs to one worker,
+is sent to it a test at a time, and is never split; which worker is decided when it is handed out, and the largest
 go first. `--dist=each` is refused, because every worker would run every test.
 
 Each run prints one line with the number of tests selected and reused.
+
+Once a run is open, a request the service does not answer is sent again, unchanged,
+for 60 seconds, so that a restart or a dropped connection loses no result. Set
+`testtorrent_retry_seconds` in the pytest ini file to change it. After that the run
+carries on by itself and says it was not published.
 
 ```sh
 pytest --tmnet --tmnet-transport=v2
@@ -174,7 +184,7 @@ fails each aggregate that consumed the fixture. When a body already has
 accepted evidence and the run has acquired no resource for it, the native
 plan can omit its setup and cleanup obligations.
 
-Testmon captures actual project source and runtime reads. On a Git checkout,
+TestTorrent captures actual project source and runtime reads. On a Git checkout,
 the controller pins clean files by Git object identity and validates observed
 reads against the immutable blob when needed. A changed such read binds a new
 input. Installed-package records follow their own source: a module that
@@ -245,6 +255,8 @@ tests with 500 ms bodies, 16 workers each, against a stand-in service that
 answers at once and whose leases cost nothing. At most 2,000 test runs can be
 reused between the two. One pair per row, load average 3 to 6.
 
+Measured with a queue of up to 32 on each worker; it is now 2.
+
 | `--dist` | lease horizon | worker queue | reused |
 | --- | --- | --- | --- |
 | `loadfile` | 512 | 32 | 1,025 (51%) |
@@ -282,7 +294,7 @@ local containers, 8 workers, one measurement each:
 #### Known limitation: pytest live logging
 
 pytest's live logging (`--log-cli-level`) is not safe with records from
-background threads, and Testmon uploads on background threads. Log lines can go
+background threads, and TestTorrent uploads on background threads. Log lines can go
 missing, and pytest can stop with `OSError: [Errno 9] Bad file descriptor`
 ([pytest#13693](https://github.com/pytest-dev/pytest/issues/13693),
 [pytest#15589](https://github.com/pytest-dev/pytest/issues/15589)). Use

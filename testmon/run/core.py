@@ -27,6 +27,7 @@ class ProofRun(PlanManifests):
         inputs: PinnedInputs,
         environment: str,
         discoveries: dict[str, Node],
+        retry_seconds: float = 0.0,
     ):
         self.id = str(uuid4())
         self.api = RunAPI(http, self.id)
@@ -54,7 +55,9 @@ class ProofRun(PlanManifests):
             or opened.get("input") != inputs.root.id
             or opened.get("state") not in {"syncing", "active"}
         ):
-            raise ProtocolError("service did not register the exact Testmon run")
+            raise ProtocolError("service did not register the exact TestTorrent run")
+        # From here a request that is lost can lose a result, a failure included.
+        http.retry_seconds = retry_seconds
         try:
             # No service holds what names this run alone: send it unasked.
             self.api.exchange(
@@ -70,10 +73,11 @@ class ProofRun(PlanManifests):
         self.watch = PlanWatch(
             RunAPI(http.separate_connection(3, read_timeout=30), self.id), self.plan
         )
+        self.watch.api.http.retry_seconds = 0  # it reconnects by itself
         self.publisher = Publisher(
             RunAPI(http.separate_connection(15), self.id), self.catalog
         )
-        LOG.info("Testmon run %s", self.id)
+        LOG.info("TestTorrent run %s", self.id)
 
     def _path(self, node: Node, target: str) -> list[Node]:
         """The nodes from node down to the target, through groups."""
@@ -204,7 +208,7 @@ class ProofRun(PlanManifests):
                 self.api.complete(*self._settled_at, 0, outcome)
                 return outcome
             LOG.info(
-                "Testmon graph resource counts: pinned=%d initialFileReads=%d gitObjectReads=%d peakBatchObjects=%d",
+                "TestTorrent graph resource counts: pinned=%d initialFileReads=%d gitObjectReads=%d peakBatchObjects=%d",
                 len(self.catalog),
                 self.inputs.file_reads,
                 self.inputs.object_reads,
@@ -212,7 +216,7 @@ class ProofRun(PlanManifests):
             )
             self._log_http()
             LOG.info(
-                "Testmon plan reconciliations: %s", dict(self.watch.reconciliations)
+                "TestTorrent plan reconciliations: %s", dict(self.watch.reconciliations)
             )
             refused = None
             for _ in range(4):
@@ -286,6 +290,7 @@ class ProofRun(PlanManifests):
     def abandon(self, error: Exception) -> None:
         """Stop sending: results not yet accepted are dropped. Safe from any thread."""
         self.publisher.error = error
+        self.api.http.retry_seconds = 0  # the cancel that follows does not wait
         self.watch.stop.set()
 
     def close(self) -> None:
@@ -306,7 +311,7 @@ class ProofRun(PlanManifests):
             )
             for name in ("counts", "sent_bytes", "received_bytes", "retries")
         }
-        LOG.info("Testmon graph HTTP totals before completion: %s", totals)
+        LOG.info("TestTorrent graph HTTP totals before completion: %s", totals)
 
     def cancel(self) -> None:
         try:

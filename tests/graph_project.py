@@ -21,7 +21,10 @@ class Project:
         self.service = service
         self.url = url
         self.marker = pytester.path.parent / f"{pytester.path.name}.ran"
-        self.write("pytest.ini", f"[pytest]\ntmnet_url = {url}\n")
+        self.write(
+            "pytest.ini",
+            f"[pytest]\ntmnet_url = {url}\ntesttorrent_retry_seconds = 0\n",
+        )
         self.write(".gitignore", "__pycache__/\n.pytest_cache/\n")
 
     def write(self, name, source):

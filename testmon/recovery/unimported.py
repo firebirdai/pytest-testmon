@@ -10,7 +10,7 @@ import re
 from collections.abc import Mapping, Sequence
 
 
-REUSED = "reused by Testmon: a recorded pass applies to the current inputs"
+REUSED = "reused by TestTorrent: a recorded pass applies to the current inputs"
 
 
 class UnimportedItem(pytest.Item):
@@ -21,7 +21,7 @@ class UnimportedItem(pytest.Item):
 class MissingItem(pytest.Item):
     def runtest(self):
         pytest.fail(
-            f"Testmon: {self.nodeid} was recorded for this file, "
+            f"TestTorrent: {self.nodeid} was recorded for this file, "
             "but importing it no longer yields it",
             pytrace=False,
         )
@@ -91,7 +91,7 @@ class Unimported:
         ]
 
 
-FILE_REUSED = "reused by Testmon: every test in this file has a recorded pass"
+FILE_REUSED = "reused by TestTorrent: every test in this file has a recorded pass"
 
 
 # A file whose source shows a test is stood in for; pytest collects any other.
@@ -149,7 +149,7 @@ class ReusedFiles:
 
     def pytest_terminal_summary(self, terminalreporter, config):
         terminalreporter.write_line(
-            "Testmon: 0 tests selected to run; everything is reused, "
+            "TestTorrent: 0 tests selected to run; everything is reused, "
             f"{len(self.reported)} files not imported"
         )
         if config.option.verbose >= 0:

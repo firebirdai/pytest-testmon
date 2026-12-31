@@ -89,17 +89,17 @@ def test_each_run_states_what_it_selected_and_why(project, arguments):
 
     assert project.run(*arguments) == (0, 6)
     assert said(
-        "Testmon: 6 tests, 6 selected to run, 0 reused; "
+        "TestTorrent: 6 tests, 6 selected to run, 0 reused; "
         "no applicable evidence for 3 of 3 files"
     )
 
     assert project.run(*arguments) == (0, 0)
-    assert said("Testmon: 0 tests selected to run; everything is reused, 3 files")
+    assert said("TestTorrent: 0 tests selected to run; everything is reused, 3 files")
 
     project.edit("test_b.py", "def test_two", "def test_renamed")
     assert project.run(*arguments) == (0, 2)
     assert said(
-        "Testmon: 6 tests, 2 selected to run, 4 reused; "
+        "TestTorrent: 6 tests, 2 selected to run, 4 reused; "
         "no applicable evidence for 1 of 3 files"
     )
     if arguments:
@@ -332,8 +332,8 @@ def test_each_is_refused_with_the_reason(project):
     )
 
 
-REUSED = "reused by Testmon: a recorded pass applies to the current inputs"
-ALL_REUSED = "Testmon: 0 tests selected to run; everything is reused, 30 files"
+REUSED = "reused by TestTorrent: a recorded pass applies to the current inputs"
+ALL_REUSED = "TestTorrent: 0 tests selected to run; everything is reused, 30 files"
 
 
 @pytest.mark.parametrize("arguments", [(), ("-n", "4")], ids=["serial", "xdist"])
@@ -379,7 +379,7 @@ def test_a_reused_test_is_reported_as_skipped_with_the_reason(project, arguments
     assert project.run(*arguments) == (0, 1)
 
     assert any("1 passed, 5 skipped" in line for line in project.output)
-    assert any("reused by Testmon" in line for line in project.output)
+    assert any("reused by TestTorrent" in line for line in project.output)
     cases = ElementTree.parse(project.root.parent / "junit.xml").iter("testcase")
     skipped = [case.find("skipped") is not None for case in cases]
     assert sorted(skipped) == [False] + [True] * 5
@@ -475,7 +475,7 @@ def test_doctest_collection_still_imports_and_reports_each_test_once(project):
     assert sum(listed(junit).values()) == 12
 
 
-FILE_REUSED = "reused by Testmon: every test in this file has a recorded pass"
+FILE_REUSED = "reused by TestTorrent: every test in this file has a recorded pass"
 
 
 def wire_counts(project):
@@ -527,7 +527,7 @@ def test_a_partly_reused_run_counts_the_tests_of_each_unimported_file(project):
     found = listed(junit)
     assert sum(found.values()) == 6  # test_b's four, and one for each other
     for name in "ac":
-        reason = "reused by Testmon: every test in this file has a recorded pass"
+        reason = "reused by TestTorrent: every test in this file has a recorded pass"
         assert found[f"test_{name}", f"test_{name}.py", reason] == 1
         assert f"  test_{name}.py: reused" in project.output
     assert any("12 tests, 4 selected to run, 8 reused" in x for x in project.output)

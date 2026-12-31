@@ -1,14 +1,14 @@
 """Run the selected tests on whichever xdist worker is free.
 
-Every worker collects the same tests, so any worker can run any of them and no
-file or test belongs to a worker until it is handed out. This is xdist's work
-stealing with one change: a thread leases tests ahead of the workers, and a worker
-is handed only a short queue of them, so the rest can still be dropped when
-someone else answers it.
+Every worker collects the same tests, so any worker can run any of them. The
+controller holds the queue; a worker holds only the test it is running and the
+next one, which pytest needs before it can start the first. A thread leases tests
+ahead of the workers, and a test that someone else answers is dropped from the
+controller's queue. One already on a worker runs, and its result repeats the other.
 
 Under --dist loadfile, loadscope and loadgroup the unit is xdist's own: a worker
-is given a whole file, scope or group when it is about to run out, and nothing is
-moved off it afterwards, so no unit is ever split.
+is given a whole file, scope or group, fed from here one test at a time, and no
+unit is ever split between workers.
 https://pytest-xdist.readthedocs.io/en/stable/distribution.html
 
 A worker does not wait for a lease once leases have only ever granted: it runs
@@ -42,13 +42,6 @@ HORIZON = 512
 AHEAD = 16384
 
 
-# The queue a worker is filled to, and the length at which it is filled again.
-QUEUE = 32
-
-
-LOW_WATER = 8
-
-
 # How xdist names the unit that each mode keeps on one worker.
 UNITS = {
     "loadfile": LoadFileScheduling,
@@ -76,7 +69,7 @@ class GraphScheduler(WorkStealingScheduling):
         admit: Callable[[Sequence[str]], list[str]],
         answered: Callable[[str], bool],
         ran_ahead: Callable[[Sequence[str]], None],
-        settled: Callable[[Sequence[str]], None],
+        settled: Callable[[Sequence[str], Sequence[str]], None],
         exhausted: Callable[[], None],
         preferred: Callable[[Sequence[str], list[int]], int],
         seed: int,
@@ -99,6 +92,10 @@ class GraphScheduler(WorkStealingScheduling):
         self._confirm = confirm
         # Reused tests not sent to any worker, in case they have to run after all.
         self._left: list[int] = []
+        # Dropped before any worker had them.
+        self._dropped: set[int] = set()
+        # The rest of each worker's unit, not yet sent to it.
+        self._assigned: dict = {}
         self._units = UNITS.get(config.option.dist)
         self._largest_first = self._units is not None and config.option.loadscopereorder
         self._leases = ThreadPoolExecutor(1, thread_name_prefix="testmon-leases")
@@ -122,6 +119,9 @@ class GraphScheduler(WorkStealingScheduling):
 
     def _unsent(self) -> bool:
         """Whether a test may still be handed out. Receipts can outlast the workers."""
+        return any(self._assigned.values()) or self._unleased()
+
+    def _unleased(self) -> bool:
         return bool(self.waiting) or any(
             lease.ahead < len(lease.window) for lease in self._leasing
         )
@@ -170,48 +170,59 @@ class GraphScheduler(WorkStealingScheduling):
         while self._leasing and self._leasing[0].receipts.done():
             self._receive()
         up = [node for node in self.node2pending if not node.shutting_down]
-        if self._left and not (self.waiting or self._leasing or self.pending):
+        self._top_up(up)
+        if self._left and not (self.pending or self._unsent()):
             self._confirm()
         if self._left and self._fall_back():
             self.pending.extend(sorted(self._left))
             self._left.clear()
-        if self._units is not None:
-            self._hand_out_units(up)
-        elif any(len(self.node2pending[node]) < LOW_WATER for node in up):
-            self._hand_out(up)
+            self._top_up(up)
         if not (self.waiting or self._leasing):
             self._exhausted()
         # With tests still to come, an empty hand is no reason to stop a worker.
-        if self._units is None:
-            if self.pending or not self._unsent():
-                super().check_schedule()
-        elif not (self.pending or self._unsent()):
+        if not (self.pending or self._unleased()):
             # A worker holds its last test until told that no other will follow.
             for node in up:
-                if len(self.node2pending[node]) < MIN_PENDING:
-                    node.shutdown()
+                if not self._assigned.get(node):
+                    if len(self.node2pending[node]) < MIN_PENDING:
+                        node.shutdown()
 
-    def _hand_out(self, up: list) -> None:
-        # A worker runs a test only once it knows the next, so none may get just one.
-        short = sum(max(0, MIN_PENDING - len(self.node2pending[n])) for n in up)
-        self._fill(lambda: sum(QUEUE - len(self.node2pending[n]) for n in up), short)
-        up.sort(key=lambda node: len(self.node2pending[node]))
-        for position, node in enumerate(up):
-            share = -(-len(self.pending) // (len(up) - position))
-            self._send_tests(node, min(share, QUEUE - len(self.node2pending[node])))
+    def remove_node(self, node):
+        self.pending.extend(self._assigned.pop(node, ()))
+        return super().remove_node(node)
 
-    def _hand_out_units(self, up: list) -> None:
-        """Give each worker about to run out its next whole unit."""
-        idle = [n for n in up if len(self.node2pending[n]) < MIN_PENDING]
-        # Twice over, because a unit can be a single test and a worker needs two.
+    def _top_up(self, up: list) -> None:
+        """Bring each worker back to its running test and the next one."""
+        # One each in turn: a worker runs a test only once it knows the next.
         for _ in range(MIN_PENDING):
-            for node in sorted(idle, key=lambda node: len(self.node2pending[node])):
+            for node in sorted(up, key=lambda node: len(self.node2pending[node])):
                 if len(self.node2pending[node]) >= MIN_PENDING:
                     continue
-                self._fill(lambda: 1, 1)
-                if not self.pending:
-                    return
-                self._send_tests(node, self._whole(self.pending, 1))
+                index = self._next_for(node)
+                if index is not None:
+                    self.node2pending[node].append(index)
+                    node.send_runtest_some([index])
+
+    def _next_for(self, node) -> int | None:
+        assert self.collection is not None
+        queue = self._assigned.setdefault(node, [])
+        while True:
+            while queue:
+                index = queue.pop(0)
+                if not self._answered(self.collection[index]):
+                    return index
+                self._drop(index)
+            self._fill(lambda: 1, 1)
+            if not self.pending:
+                return None
+            count = 1 if self._units is None else self._whole(self.pending, 1)
+            queue.extend(self.pending[:count])
+            del self.pending[:count]
+
+    def _drop(self, index: int) -> None:
+        self._left.append(index)
+        self._dropped.add(index)
+        self._reusing = True
 
     def _fill(self, room: Callable[[], int], needed: int) -> None:
         """Make leased tests available, without those answered since their lease."""
@@ -230,11 +241,10 @@ class GraphScheduler(WorkStealingScheduling):
             kept = []
             for index in self.pending:
                 if self._answered(self.collection[index]):
-                    self._left.append(index)
+                    self._drop(index)
                 else:
                     kept.append(index)
             dropped = len(self.pending) - len(kept)
-            self._reusing |= bool(dropped)
             self.pending[:] = kept
             if len(self.pending) >= max(1, needed) or not (dropped and self._leasing):
                 return
@@ -256,17 +266,17 @@ class GraphScheduler(WorkStealingScheduling):
         wanted = set(lease.receipts.result())
         self._granted = True
         self._reusing |= len(wanted) < len(lease.cases)
-        early = []
+        early, unsent = [], []
         for position, (index, case) in enumerate(
             zip(lease.window, lease.cases, strict=True)
         ):
             if position < lease.ahead:
-                early.append(case)
+                (unsent if index in self._dropped else early).append(case)
             elif case in wanted:
                 self.pending.append(index)
             else:
                 self._left.append(index)
-        self._settled(early)
+        self._settled(early, unsent)
 
     def _lease_ahead(self) -> None:
         assert self.collection is not None

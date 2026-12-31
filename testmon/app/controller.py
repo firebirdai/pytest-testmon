@@ -56,6 +56,8 @@ class GraphController(Discovery, Scheduling, EvidenceRecording, Recovery):
         self.unimported: set[str] = set()
         self.unproven: tuple[str, ...] = ()
         self.reuses = False
+        # Whether this run's questions are the ones other runs ask.
+        self.shares = True
         self.unverified_server = False
         self.server_version = ""
         # Set once the service fails; from then on this is an ordinary pytest run.
@@ -139,12 +141,15 @@ class GraphController(Discovery, Scheduling, EvidenceRecording, Recovery):
 
     def _register(self, inputs: PinnedInputs, units: dict[str, Node]) -> None:
         """Open the run and take over what it already answers."""
-        if self.reuses:
+        # A run that selects nothing runs every test, and publishes what it ran
+        # under the same questions, so that others can reuse it.
+        self.shares = not self.config.option.collectonly
+        if self.shares:
             self.server_version = self.http.api_version()
             if not _at_least(self.server_version, MINIMUM_VERSION):
                 # Questions of this run alone: no earlier answer can match them.
-                self.reuses, self.unverified_server = False, True
-        if not self.reuses:
+                self.reuses, self.unverified_server, self.shares = False, True, False
+        if not self.shares:
             assert inputs.runtime_context is not None
             units = {
                 path: Node.create(
@@ -154,7 +159,13 @@ class GraphController(Discovery, Scheduling, EvidenceRecording, Recovery):
                 )
                 for path, declaration in units.items()
             }
-        self.run = ProofRun(self.http, inputs, self.environment, units)
+        self.run = ProofRun(
+            self.http,
+            inputs,
+            self.environment,
+            units,
+            float(self.config.getini("testtorrent_retry_seconds")),
+        )
         if self._reuse_unread():
             return
         self.run.plan.refresh(self.run.api)
@@ -180,7 +191,7 @@ class GraphController(Discovery, Scheduling, EvidenceRecording, Recovery):
             self.config.add_cleanup(self.collection_channel.cleanup)
         if self.pruned:
             LOG.info(
-                "Testmon reused %d file manifests and %d test answers",
+                "TestTorrent reused %d file manifests and %d test answers",
                 len(self.pruned),
                 sum(map(len, self.pruned.values())),
             )
@@ -219,9 +230,7 @@ class GraphController(Discovery, Scheduling, EvidenceRecording, Recovery):
         unread = max(sum(verdicts[a] for a in PASSING) - reused, 0)
         unread = unread if self.unread else 0
         total, reused = len(listed) + unread, reused + unread
-        line = (
-            f"Testmon: {total} tests, {total - reused} selected to run, {reused} reused"
-        )
+        line = f"TestTorrent: {total} tests, {total - reused} selected to run, {reused} reused"
         kinds = [
             f"{verdicts[node.id]} {name}"
             for name, node in (("skipped", SKIPPED), ("xfailed", XFAILED))
@@ -316,7 +325,7 @@ class GraphController(Discovery, Scheduling, EvidenceRecording, Recovery):
             terminal = self.config.pluginmanager.get_plugin("terminalreporter")
             if terminal is not None:
                 terminal.write_line(
-                    f"Testmon run {self.run.id} is unconfirmed: {exc}", red=True
+                    f"TestTorrent run {self.run.id} is unconfirmed: {exc}", red=True
                 )
                 if names := getattr(exc, "rejected", None):
                     terminal.write_line("The service rejected the results of:")
@@ -330,14 +339,14 @@ class GraphController(Discovery, Scheduling, EvidenceRecording, Recovery):
             self.finished = True
             if self.run is not None:
                 LOG.info(
-                    "Testmon peer signals: events=%s answered at lease=%d "
+                    "TestTorrent peer signals: events=%s answered at lease=%d "
                     "dropped after lease=%d",
                     dict(self.run.plan.signals),
                     self.answered_at_lease,
                     self.answered_after_lease,
                 )
             LOG.info(
-                "Testmon graph execution: observed phases=%s distinct bindings=%s reused cases=%d",
+                "TestTorrent graph execution: observed phases=%s distinct bindings=%s reused cases=%d",
                 dict(self.reported_phases),
                 {
                     phase: len(values)
@@ -347,7 +356,7 @@ class GraphController(Discovery, Scheduling, EvidenceRecording, Recovery):
             )
             if self.ambient_causes:
                 LOG.info(
-                    "Testmon opaque runtime causes: %s",
+                    "TestTorrent opaque runtime causes: %s",
                     {
                         "/".join(key): count
                         for key, count in sorted(self.ambient_causes.items())
@@ -355,7 +364,7 @@ class GraphController(Discovery, Scheduling, EvidenceRecording, Recovery):
                 )
             if self.unresolved:
                 LOG.info(
-                    "Testmon run-local input reasons: %s",
+                    "TestTorrent run-local input reasons: %s",
                     {
                         "/".join(key): count
                         for key, count in sorted(self.unresolved.items())

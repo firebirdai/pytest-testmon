@@ -19,15 +19,11 @@ class Config:
 class Node:
     def __init__(self):
         self.gateway = SimpleNamespace(id="gw")
-        self.stolen = []
         self.sent = []
         self.shutting_down = False
 
     def send_runtest_some(self, indices):
         self.sent.extend(indices)
-
-    def send_steal(self, indices):
-        self.stolen = list(indices)
 
     def shutdown(self):
         self.shutting_down = True
@@ -42,7 +38,7 @@ def scheduler(answered=lambda _case: False, *, workers=2, admit=list, ahead=None
         admit=admit,
         answered=answered,
         ran_ahead=(ahead if ahead is not None else []).extend,
-        settled=lambda _cases: None,
+        settled=lambda _cases, _unsent: None,
         exhausted=lambda: None,
         preferred=lambda _collection, _waiting: 0,
         seed=0,
@@ -60,10 +56,10 @@ def finish(result, node):
     result.mark_test_complete(node, result.node2pending[node][0])
 
 
-def test_a_worker_is_handed_a_short_queue_and_the_rest_stays_droppable():
+def test_a_worker_is_handed_two_tests_and_the_rest_stays_droppable():
     answered = set()
     result, nodes = scheduler(answered.__contains__)
-    assert [len(node.sent) for node in nodes] == [graph_scheduler.QUEUE] * 2
+    assert [len(node.sent) for node in nodes] == [2, 2]
 
     answered.update(CASES[100:300])
     while any(result.node2pending.values()):
@@ -94,7 +90,7 @@ def test_workers_start_while_later_leases_are_still_outstanding():
 
 
 def test_no_worker_is_idle_while_another_holds_work_it_has_not_started():
-    """Sixteen workers, with the slow tests all handed to the first of them."""
+    """Sixteen workers, with the slow tests all started by the first of them."""
     result, nodes = scheduler(workers=16)
     slow = set(result.node2pending[nodes[0]])
     left = {}
@@ -114,10 +110,6 @@ def test_no_worker_is_idle_while_another_holds_work_it_has_not_started():
                 del left[node]
                 finished += 1
                 result.mark_test_complete(node, index)
-        while thief_waits := [node for node in nodes if node.stolen]:
-            node = thief_waits[0]
-            indices, node.stolen = node.stolen, []
-            result.remove_pending_tests_from_node(node, indices)
         if not all(runnable(node) for node in nodes):
             assert not result.waiting and not result.pending
             assert max(len(queued) for queued in result.node2pending.values()) <= 2

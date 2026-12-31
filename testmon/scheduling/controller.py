@@ -46,8 +46,10 @@ class Scheduling:
             ),
         )
 
-    def settle(self, cases) -> None:
+    def settle(self, cases, unsent=()) -> None:
         """The lease for cases that ran ahead of it has arrived."""
+        # Answered before a worker had them: nothing of theirs is held.
+        self.unleased.difference_update(unsent)
         for case in cases:
             self.unleased.discard(case)
             reports = self.held.pop(case, ())
@@ -62,14 +64,32 @@ class Scheduling:
     def answered(self, case: str) -> bool:
         """Drops a leased test whose body the plan now shows as answered."""
         question = self.pending_question(case)
-        if question is None or self.outage is not None or case in self.owing:
+        if not self.reuses or question is None or self.must_run_everything():
             return False
-        if self.run.plan.fragments.get(question, {}).get("state") != "satisfied":
+        if case in self.owing:
+            return False
+        # The whole test, not its body alone: a run that drops a body while its
+        # setup or cleanup is still open cannot be completed.
+        aggregate = self.aggregate_goals[case]
+        if not (self.run.plan.answered(question) and self.run.plan.answered(aggregate)):
             return False
         self.reused_cases.add(case)
         self.reused_aggregates[case] = self.aggregate_goals[case]
         self.answered_after_lease += 1
         return True
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_protocol(self, item, nextitem):
+        """Without xdist, look at the plan once before a test is named as next."""
+        if nextitem is None or self.run is None or self.must_run_everything():
+            return
+        if self.config.pluginmanager.has_plugin("dsession"):
+            return
+        items = item.session.items
+        following = items.index(nextitem, self.named_next) + 1
+        self.named_next = following - 1
+        while len(items) > following and self.answered(items[following].nodeid):
+            del items[following]
 
     def pending_question(self, case: str) -> str | None:
         if phases := self.declarations.get(case):
@@ -87,6 +107,7 @@ class Scheduling:
         """
         distributed = self.config.pluginmanager.has_plugin("dsession")
         every = list(session.items)
+        self.named_next = 0
         if not distributed and self.run is not None:
             aside = self.reused_cases | self.unimported
             session.items[:] = [i for i in every if i.nodeid not in aside]
@@ -98,6 +119,8 @@ class Scheduling:
         if distributed:
             self._report_set_aside(self.reused_cases | self.unimported)
             return
+        # Also those whose answer arrived while the others ran.
+        aside = self.reused_cases | self.unimported
         left = [item for item in every if item.nodeid in aside]
         if not left or session.shouldfail or session.shouldstop:
             return
@@ -149,7 +172,7 @@ class Scheduling:
         if terminal is not None:
             terminal.ensure_newline()
             terminal.write_line(
-                "Testmon: the service did not accept this run as complete; "
+                "TestTorrent: the service did not accept this run as complete; "
                 "it was not published"
             )
             names = []
@@ -189,12 +212,13 @@ class Scheduling:
                 "already-answered",
             }
             fixtures = [attempts[when].generation for when in ("setup", "teardown")]
-            if answered and not any(fixtures):
+            if answered and self.reuses and not any(fixtures):
                 self.answered_at_lease += 1
                 self.reused_cases.add(case)
                 self.reused_aggregates[case] = self.aggregate_goals[case]
             elif answered:
-                # A setup or cleanup that did not pass runs again with its body.
+                # It runs again: this run reuses nothing, or a setup or cleanup
+                # did not pass.
                 self.owing.add(case)
                 self.attempts[case] = attempts
             elif all(attempt.generation is not None for attempt in attempts.values()):

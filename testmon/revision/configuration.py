@@ -1,4 +1,4 @@
-"""The effective pytest settings consumed by a native Testmon run."""
+"""The effective pytest settings consumed by a native TestTorrent run."""
 
 from enum import Enum
 from hashlib import sha256
@@ -13,6 +13,7 @@ _TRANSPORT = {
     "tmnet",
     "tmnet_api_key",
     "tmnet_url",
+    "testtorrent_retry_seconds",
     "tmnet_transport",
     "tmnet_mirror",
     "testmon",

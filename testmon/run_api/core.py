@@ -1,4 +1,4 @@
-"""The eight collaborative operations of the Testmon v2 HTTP API."""
+"""The eight collaborative operations of the TestTorrent HTTP API."""
 
 import json
 from collections.abc import Iterable, Mapping
