@@ -2,6 +2,7 @@
 
 import os
 
+import json
 import sys
 import pytest
 from tests.testtorrent.conftest import FLAGS
@@ -118,7 +119,7 @@ def test_a_finished_run_is_completed_on_the_server_naming_the_plan_version_it_sa
     assert ended == [201], ended
 
 
-def test_a_test_another_run_has_answered_since_collection_is_looked_up_again_and_skipped(
+def test_just_before_a_test_runs_the_peer_looks_at_what_the_feed_has_delivered_and_a_test_answered_by_then_is_not_run(
     checkout,
 ):
     other = [sys.executable, "-m", "pytest", *FLAGS, "test_late.py::test_second"]
@@ -126,11 +127,13 @@ def test_a_test_another_run_has_answered_since_collection_is_looked_up_again_and
         "test_late.py",
         f"""
         import subprocess
+        import time
 
 
         def test_first():
             record()
             subprocess.run({other!r}, check=True)
+            time.sleep(2)  # the feed delivers the answer meanwhile
 
 
         def test_second():
@@ -139,6 +142,16 @@ def test_a_test_another_run_has_answered_since_collection_is_looked_up_again_and
     )
 
     assert checkout.run() == (0, 2), checkout.output
+
+    assert "1 passed, 1 skipped" in checkout.output
+    reserved = [
+        item
+        for _, path, _, body in checkout.service.seen
+        if "attempts" in path
+        for item in (body if isinstance(body, dict) else json.loads(body))["items"]
+    ]
+    # the discovery and test_first here, test_second in the other run, not again
+    assert len(reserved) == 3, reserved
 
 
 @pytest.mark.parametrize("url", ["", "not-a-url"])

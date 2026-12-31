@@ -17,7 +17,22 @@ from threading import Lock
 
 # pytest's own exit codes; anything else means the peer process died.
 PASSED, FAILED, NO_TESTS = 0, 1, 5
+# The files of one peer's batch: it collects no other.
+BATCH = "TESTTORRENT_BATCH"
 OPTIONS = ("--testtorrent-peers", "--testtorrent-batch", "--junitxml", "--junit-xml")
+
+
+def ignored(config, path: Path, under: Path) -> bool:
+    """Whether pytest would pass over ``path`` on its way down from ``under``."""
+    steps = [path, *(p for p in path.parents if under in p.parents)]
+    return any(
+        config.hook.pytest_ignore_collect(collection_path=step, config=config)
+        for step in steps
+    )
+
+
+def resolved(config, argument: str) -> Path:
+    return (config.invocation_params.dir / argument.partition("::")[0]).resolve()
 
 
 def test_files(config) -> list[str]:
@@ -25,7 +40,7 @@ def test_files(config) -> list[str]:
     patterns = config.getini("python_files")
     found = {}
     for argument in config.args:
-        path = (config.invocation_params.dir / argument.partition("::")[0]).resolve()
+        path = resolved(config, argument)
         if path.is_file():
             found[argument] = None
             continue
@@ -34,8 +49,10 @@ def test_files(config) -> list[str]:
                 name for name in names if not name.startswith((".", "__"))
             )
             for name in sorted(files):
-                if any(fnmatchcase(name, pattern) for pattern in patterns):
-                    found[os.path.join(directory, name)] = None
+                file = Path(directory, name)
+                matches = any(fnmatchcase(name, pattern) for pattern in patterns)
+                if matches and not ignored(config, file, path):
+                    found[str(file)] = None
     return list(found)
 
 
@@ -98,7 +115,8 @@ class Picker:
 
 
 class Launcher:
-    def __init__(self, command: list[str], picker: Picker, directory: Path):
+    def __init__(self, config, command: list[str], picker: Picker, directory: Path):
+        self.config = config
         self.command = command
         self.picker = picker
         self.directory = directory
@@ -115,13 +133,17 @@ class Launcher:
         report = self.directory / f"peer-{number}.xml"
         while batch := self.claim():
             report.unlink(missing_ok=True)
+            # The run's own folders, so that its ignore rules apply in the peer too.
+            paths = [a for a in self.config.args if resolved(self.config, a).is_dir()]
+            paths += [file for file in batch if file in self.config.args]
+            only = os.pathsep.join(str(resolved(self.config, f)) for f in batch)
             done = subprocess.run(
-                [*self.command, f"--junitxml={report}", *batch],
+                [*self.command, f"--junitxml={report}", *paths],
                 capture_output=True,
                 text=True,
                 errors="replace",
                 # A library's putenv is inherited unless the environment is named.
-                env=dict(os.environ),
+                env=dict(os.environ) | {BATCH: only},
             )
             with self.lock:
                 self.finished(batch, done, report)
@@ -154,7 +176,7 @@ def run_peers(config, board=None) -> int:
     command = [sys.executable, "-m", "pytest", "--testtorrent", *peer_arguments(config)]
     with tempfile.TemporaryDirectory(prefix="testtorrent-peers-") as temporary:
         picker = Picker(test_files(config), config.option.testtorrent_batch, board)
-        launcher = Launcher(command, picker, Path(temporary))
+        launcher = Launcher(config, command, picker, Path(temporary))
         with ThreadPoolExecutor(count) as slots:
             list(slots.map(launcher.slot, range(count)))
         if config.option.xmlpath:

@@ -1,6 +1,11 @@
 """What the plan says about declarations whose answer lists further ones."""
 
+import json
+import threading
+import time
+
 from testtorrent.lib.graph import Node, canonical
+from testtorrent.lib.wire.core import Refused, Unavailable
 from testtorrent.lib.wire.protocol import Server
 
 
@@ -13,7 +18,7 @@ class View:
 
     def declared(self) -> dict[str, Node]:
         every = {node.id: node for node in self.tops.values()}
-        for children in self.listed.values():
+        for children in list(self.listed.values()):
             every |= {node.id: node for node in children.values()}
         return every
 
@@ -62,6 +67,40 @@ class View:
             members = self.members(nodes[ident].value["digest"])
             self.listed[name] = {role: self.child(name, role) for role, _ in members}
         self.resolve()
+
+    def listen(self) -> None:
+        """Apply the run's events as they arrive, so a lookup asks nobody."""
+        threading.Thread(target=self._listen, daemon=True).start()
+
+    def _listen(self) -> None:
+        after = self.cursor
+        while True:
+            try:
+                for event in self.server.stream(after):
+                    after = event.get("id", after)
+                    if event.get("event") == "terminal":
+                        return
+                    if event.get("event") == "plan":
+                        self.apply(json.loads(event["data"])["changes"]["data"])
+            except Refused:
+                return  # the run is over
+            except Unavailable:
+                pass
+            time.sleep(0.2)
+
+    def apply(self, changes: list) -> None:
+        upserts = {c["question"]: c["fragment"] for c in changes if "fragment" in c}
+        declared = dict(self.declared())
+        unknown = [i for i, f in upserts.items() if f["state"] == "satisfied"]
+        unknown = [i for i in unknown if i not in declared]
+        for ident in upserts.keys() & declared.keys():
+            self.fragments[ident] = upserts[ident]
+        if unknown:
+            # The plan may list a declaration under the question bound to it.
+            known = {canonical(node.value): i for i, node in declared.items()}
+            for ident, node in self.server.ask(self.root, unknown).items():
+                if (owner := known.get(canonical(node.value))) is not None:
+                    self.fragments[owner] = upserts[ident]
 
     def satisfied(self, node: Node) -> bool:
         return self.fragments.get(node.id, {}).get("state") == "satisfied"

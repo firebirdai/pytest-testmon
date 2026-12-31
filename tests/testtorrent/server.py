@@ -141,9 +141,27 @@ class Wire:
                 )
                 try:
                     with urllib.request.urlopen(request, timeout=30) as response:
+                        if "event-stream" in response.headers["Content-Type"]:
+                            self.relay(response)
+                            return
                         self.reply(response.status, response.headers, response.read())
                 except urllib.error.HTTPError as error:
                     self.reply(error.code, error.headers, error.read())
+
+            def relay(self, response):
+                """An event stream stays open: pass on each piece as it comes."""
+                wire.answered.append((self.command, self.path, response.status))
+                self.send_response(response.status)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                try:
+                    while piece := response.read1(65536):
+                        self.wfile.write(piece)
+                        self.wfile.flush()
+                except OSError:
+                    pass  # either end went away
 
             def reply(self, status, headers, body):
                 wire.answered.append((self.command, self.path, status))

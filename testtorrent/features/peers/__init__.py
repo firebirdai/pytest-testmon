@@ -5,6 +5,6 @@ handles, for the whole run. A peer process holds one batch and then ends.
 """
 
 from testtorrent.features.peers.board import Board
-from testtorrent.features.peers.launcher import run_peers, test_files
+from testtorrent.features.peers.launcher import BATCH, run_peers, test_files
 
-__all__ = ["Board", "run_peers", "test_files"]
+__all__ = ["BATCH", "Board", "run_peers", "test_files"]

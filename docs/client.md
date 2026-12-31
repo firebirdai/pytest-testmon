@@ -17,6 +17,7 @@ The launcher pins the checkout's inputs once. A peer process is handed the pinne
 Pinning sends only the nodes the server lacks; on a checkout the server has mostly seen, that is the changed files.
 
 - A peer imports only the files it runs.
+- A peer process runs with the options the run was given; a file the run would not collect is never handed to a peer.
 - A peer starts with the environment the launcher started with.
 - Pinning asks in full pages: a request for each few hundred nodes, not one for each folder.
 - A file of sixty tests run a second time runs none: every answer the server names is read.
@@ -56,7 +57,7 @@ Holds: the reads of the test now running.
 Sends each result as it happens, using `lib/wire`.
 
 - Only a question the plan lists is started, and any other test runs unshared.
-- A test another run has answered since collection is looked up again as it is about to start, and is skipped.
+- Just before a test runs, the peer looks at what the feed has delivered so far; a test answered by then is not run.
 - Only an answer the plan calls satisfied is skipped: a test that failed before on these inputs runs again and fails.
 - A test finishes: its result is sent and the worker keeps nothing about it.
 - The server restarts mid-run: the same numbered batch is resent and the run completes.

@@ -8,7 +8,7 @@ from time import monotonic
 import pytest
 
 from testtorrent.features.discover import closure_of, declare, declare_test
-from testtorrent.features.peers import Board, run_peers, test_files
+from testtorrent.features.peers import BATCH, Board, run_peers, test_files
 from testtorrent.features.publish import Publisher, answer
 from testtorrent.features.record import dependencies
 from testtorrent.features.xdist import scheduler
@@ -108,6 +108,8 @@ class Plugin(Session):
 
     def pytest_sessionstart(self, session):
         self.open()
+        if self.view is not None:
+            self.view.listen()
 
     def pytest_ignore_collect(self, collection_path):
         # Every xdist worker has to collect the same tests.
@@ -210,12 +212,13 @@ class Plugin(Session):
         if declared.id not in self.view.fragments:
             yield
             return
-        start = self.publisher.start([declared]).get(declared.id)
+        answered = self.view.satisfied(declared)  # what the feed has said
+        start = None if answered else self.publisher.start([declared]).get(declared.id)
         # A start says "already answered" of a failure too: the plan says which.
         late = start and start["disposition"] == "already answered"
         if late:
             self.refresh()
-        if late and self.view.satisfied(declared):
+        if answered or late and self.view.satisfied(declared):
             self.answered += 1
             item.add_marker(pytest.mark.skip(reason="TestTorrent: already answered"))
             yield
@@ -320,8 +323,18 @@ def pytest_cmdline_main(config):
             session.publisher.guard(board.close)
 
 
+def pytest_ignore_collect(collection_path, config):
+    batch = getattr(config, "_testtorrent_batch", None)
+    if batch is not None and collection_path.is_file():
+        return str(collection_path.resolve()) not in batch or None
+    return None
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config):
+    # Taken out of the environment: a pytest run by a test is not this peer.
+    if (batch := os.environ.pop(BATCH, None)) is not None:
+        config._testtorrent_batch = set(batch.split(os.pathsep))
     if not config.option.testtorrent or config.option.testtorrent_peers:
         return
     if getattr(config.option, "numprocesses", None):

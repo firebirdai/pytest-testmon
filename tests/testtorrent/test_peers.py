@@ -1,5 +1,7 @@
 """The behaviours of ``features/peers``, named by their sentences in docs/client.md."""
 
+import pytest
+
 import sys
 import time
 
@@ -236,3 +238,22 @@ def test_a_file_of_sixty_tests_run_a_second_time_runs_none_every_answer_the_serv
     assert checkout.run() == (0, 60), checkout.output
 
     assert checkout.run() == (0, 0), checkout.output
+
+
+@pytest.mark.parametrize(
+    "options, conftest",
+    [
+        (["--ignore", "tests/test_b.py"], ""),
+        (["--deselect", "tests/test_b.py::test_b"], ""),
+        ([], 'collect_ignore = ["test_b.py"]'),
+    ],
+    ids=["ignore", "deselect", "collect_ignore"],
+)
+def test_a_peer_process_runs_with_the_options_the_run_was_given_and_is_handed_no_file_the_run_would_not_collect(
+    checkout, options, conftest
+):
+    checkout.write("tests/conftest.py", conftest)
+    checkout.write("tests/test_a.py", "def test_a():\n    record()\n")
+    checkout.write("tests/test_b.py", "def test_b():\n    record()\n    assert False\n")
+
+    assert checkout.run("--testtorrent-peers", "2", *options) == (0, 1), checkout.output

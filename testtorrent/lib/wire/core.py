@@ -157,6 +157,23 @@ class Run:
             if not cursor:
                 return fragments, reply["eventCursor"]
 
+    def stream(self, after: str):
+        """Each event as it arrives, as its fields, until the server ends it."""
+        request = Request(f"{self.base}/events?after={after}")
+        request.add_header("X-API-Key", self.key)
+        try:
+            with urlopen(request, timeout=60) as reply:
+                fields = {}
+                for line in reply:
+                    name, colon, value = line.decode().rstrip("\r\n").partition(": ")
+                    if colon:
+                        fields[name] = value
+                    elif not name and fields:
+                        yield fields
+                        fields = {}
+        except (URLError, OSError) as error:
+            raise Unavailable(str(error)) from error
+
     def follow(self, after: str) -> str:
         """What the stream holds now; it stays open, so read until it goes quiet."""
         request = Request(f"{self.base}/events?after={after}")
