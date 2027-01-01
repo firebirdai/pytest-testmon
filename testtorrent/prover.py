@@ -8,8 +8,9 @@ import json
 import os
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from glob import glob
+from itertools import groupby
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -19,7 +20,15 @@ from testtorrent.observe import CONFIGURATION, Observer
 _OMIT = ["__pycache__", ".pytest_cache", ".git"]
 _NO_ENVIRONMENT = f"no environment value: give --environment or {binds.ENVIRONMENT}"
 
+# No line may be sized by the project: each stays under 1 MiB whatever a run consumed.
+_SET_BYTES = 900_000
+# An answer shares its line with its report, which escaping can grow sixfold.
+_EXTRA_BYTES = 500_000
+_REPORT_BYTES = 65_536
+_END = {"type": "end"}
+
 Reply = dict[str, Any]
+Entries = list[dict[str, str]]
 
 
 def _warm() -> None:
@@ -49,86 +58,147 @@ class Prover:
     def bind(self, slot: str) -> bytes | None:
         return binds.value(slot, self._environment)
 
-    def goals(self) -> Reply:
+    def goals(self) -> Iterator[Reply]:
         """The files pytest's own rules take tests from; nothing is imported."""
-        return {"type": "goals", "files": test_files(self._root)}
+        for file in test_files(self._root):
+            yield {"type": "goal", "file": file}
+        yield _END
 
-    def ask_piece(self, piece: str, asks: list[Mapping[str, str]]) -> Reply:
-        """The asked tests of one file, in one run."""
+    def ask_piece(self, piece: str, asks: list[Mapping[str, str]]) -> Iterator[Reply]:
+        """The asked tests of one file, in one run: the sets their answers share, then each answer."""
         tests = [a["test"] for a in asks]
         answered = self._forked(lambda: self._answer(piece, tests))
         died = answered.get("died")
         if died:
             lost = {"outcome": "fail", "not_shared": died, "report": died}
-            answered = {"tests": {t: lost for t in tests}, "unasked": []}
-        else:
-            ran = answered["ran"]
-            used, refusal = self._consumed(ran, [t for t in tests if answered["tests"][t]["outcome"] != "not_run"])
-            for test, consumed in used.items():
-                found = {"not_shared": refusal} if refusal else {"consumed": consumed}
-                answered["tests"][test].update(found)
-        answers = [{"id": a["id"], **answered["tests"][a["test"]]} for a in asks]
-        return {"type": "answers", "piece": piece, "answers": answers, "unasked": answered["unasked"]}
+            for a in asks:
+                yield {"type": "answer", "id": a["id"], **lost}
+            yield _END
+            return
+        outcomes = answered["tests"]
+        ran = [t for t in tests if outcomes[t]["outcome"] != "not_run"]
+        common, extras, refusal = self._consumed(answered["ran"], ran)
+        labels: Iterator[str] = (f"s{n}" for n in range(sys.maxsize))
+        shared: list[str] = []
+        own: dict[str, list[str]] = {}
+        for chunk in _by_directory(common):
+            shared.append(next(labels))
+            yield {"type": "set", "id": shared[-1], "consumed": chunk}
+        # Extras too long for an answer's line are sets of their own, sent before any answer.
+        for test, entries in extras.items():
+            if _size(entries) > _EXTRA_BYTES:
+                for chunk in _by_directory(entries):
+                    own.setdefault(test, []).append(next(labels))
+                    yield {"type": "set", "id": own[test][-1], "consumed": chunk}
+                extras[test] = []
+        for a in asks:
+            test = a["test"]
+            line = {"type": "answer", "id": a["id"], **outcomes[test]}
+            if test in extras and refusal:
+                line["not_shared"] = refusal
+            elif test in extras:
+                sets = [*shared, *own.get(test, [])]
+                line.update({"sets": sets, "consumed": extras[test]})
+            yield line
+        yield _END
 
-    def collect(self, file: str) -> Reply:
-        """The tests of a file, and what the list of them depends on or why that is not shared."""
-        found = self._forked(lambda: self._watched(file))
-        if "died" in found:
-            found = {"tests": [], "error": found["died"]}
-        ran = found.pop("ran", None)
-        if ran:
-            used, refusal = self._consumed(ran, [""])
-            found.update({"not_shared": refusal} if refusal else {"consumed": used[""]})
-        return {"type": "collected", "file": file, **found}
+    def collect(self, files: list[str]) -> Iterator[Reply]:
+        """The tests of each file, from one session: imports are paid once. Which file of the session used
+        an import is not observable, so every file consumes all that the session read."""
+        found = self._forked(lambda: self._watched(files))
+        died = found.get("died")
+        if died:
+            found = {"errors": dict.fromkeys(files, died), "tests": {}, "ran": None}
+        sets: list[str] = []
+        refusal = died
+        # Sets only for a list that will name them.
+        if found["ran"] is not None and len(found["errors"]) < len(files):
+            common, _, refusal = self._consumed(found["ran"], [""])
+            for chunk in [] if refusal else _by_directory(common):
+                sets.append(f"s{len(sets)}")
+                yield {"type": "set", "id": sets[-1], "consumed": chunk}
+        for file in files:
+            error = found["errors"].get(file)
+            for name in found["tests"].get(file, []):
+                yield {"type": "test", "name": name}
+            last: Reply = {"type": "collected", "file": file}
+            if error:
+                last.update({"error": _capped(error), "not_shared": "the file did not collect"})
+            elif refusal:
+                last["not_shared"] = refusal
+            else:
+                last.update({"sets": sets, "consumed": []})
+            yield last
+        yield _END
 
-    def _consumed(self, ran: Reply, tests: list[str]) -> tuple[dict[str, list[dict[str, str]]], str | None]:
-        """Each test's consumed entries, or why the run is not shared. Here and not in the run's
-        process, so that a file is cut once, whatever the number of pieces that executed it."""
+    def _consumed(self, ran: Reply, tests: list[str]) -> tuple[Entries, dict[str, Entries], str | None]:
+        """What every one of these tests consumed, what each consumed besides, and why the run is not
+        shared. Here and not in the run's process, so that a file is cut once, whatever the number of
+        pieces that executed it."""
         from testtorrent.blocks import executed
 
-        empty: dict[str, list[dict[str, str]]] = {test: [] for test in tests}
-        if ran["refusal"]:
-            return empty, ran["refusal"]
+        empty: dict[str, Entries] = {test: [] for test in tests}
+        if ran["refusal"] or not tests:
+            return [], empty, ran["refusal"]
         lines, shared = ran["lines"], ran["shared"]
         measured = set(shared).union(*(set(files) for files in lines.values()))
-        used: dict[str, list[dict[str, str]]] = {}
         whole: set[str] = set()
         # Most files a test names were run only at import: one fingerprint each, whatever the tests.
         at_import = {path: executed(self._root / path, set(run)) for path, run in shared.items()}
+        whole.update(path for path, sums in at_import.items() if sums is None)
+        differing = {path for test in tests for path in lines.get(test, {})}
+        everywhere = {name for path in set(shared) - differing for name in _blocks_of(path, at_import[path])}
+        each: dict[str, set[str]] = {}
         for test in tests:
             files = lines.get(test, {})
-            used[test] = []
-            for path in sorted({*files, *shared}):
+            each[test] = set()
+            for path in differing:
                 own = files.get(path)
-                sums = executed(self._root / path, {*own, *shared.get(path, ())}) if own else at_import[path]
-                if sums is None:
-                    whole.add(path)
+                if own:
+                    sums = executed(self._root / path, {*own, *shared.get(path, ())})
+                    if sums is None:
+                        whole.add(path)
                 else:
-                    used[test] += _entries(path, sums)
+                    sums = at_import.get(path)
+                each[test].update(_blocks_of(path, sums))
         # Cut after the run: the files must still be as the run read them.
         if any(_changed(self._root / path, ran["started"]) for path in measured):
-            return empty, "a file changed while the question ran"
+            return [], empty, "a file changed while the question ran"
+        in_all = set.intersection(*each.values())
+        everywhere |= in_all
         # A Python file testmon gives blocks for is held by those, unless something also read it as data.
         traced = [
             e for e in ran["consumed"]
             if not (e["kind"] == "read" and e["path"] in measured - whole - set(ran["data"]))
         ]
-        return {test: traced + entries for test, entries in used.items()}, None
+        # Files each of the tests has a block of: that they are there is said already.
+        having = set.intersection(*({_path(n) for n in names} for names in each.values()))
+        having |= {_path(name) for name in everywhere}
+        traced = _without_implied(self._root, traced, having)
+        common = traced + [{"kind": "block", "name": name} for name in sorted(everywhere)]
+        extras = {t: [{"kind": "block", "name": n} for n in sorted(names - in_all)] for t, names in each.items()}
+        return common, extras, None
 
-    def blocks(self, files: list[str]) -> Reply:
+    def blocks(self, files: list[str]) -> Iterator[Reply]:
         found = self._forked(lambda: self._blocks(files))
         if "died" in found:
             found = {"files": {file: [{"kind": "read", "path": file}] for file in files}}
-        return {"type": "blocks", **found}
+        for file, entries in found["files"].items():
+            # A file with more names than a line holds is held whole.
+            if _size(entries) > _SET_BYTES:
+                entries = [{"kind": "read", "path": file}]
+            yield {"type": "parts", "file": file, "entries": entries}
+        yield _END
 
-    def _pytest(self, file: str, run: Any, *extra: str) -> int:
+    def _pytest(self, files: list[str], run: Any, *extra: str) -> int:
         from testtorrent.run import STOCK_TESTMON
 
         off = [part for name in ("cacheprovider", *STOCK_TESTMON) for part in ("-p", f"no:{name}")]
         fixed = ["-q", *off, f"--rootdir={self._root}"]
         import pytest  # imported in the forked child, under its watch
 
-        return int(pytest.main([*fixed, *extra, *self._options, str(self._root / file)], plugins=[run]))
+        paths = [str(self._root / file) for file in files]
+        return int(pytest.main([*fixed, *extra, *self._options, *paths], plugins=[run]))
 
     def _blocks(self, files: list[str]) -> Reply:
         from testtorrent.blocks import checksums
@@ -145,45 +215,62 @@ class Prover:
                 found[file] = _entries(file, sums)
         return {"files": found}
 
-    def _run(self, file: str, asked: set[str] | None, *extra: str) -> tuple[Any, int, Reply]:
-        """One pytest run of a file under the watch: its plugin, its exit and what it ran and read."""
+    def _run(self, files: list[str], asked: set[str] | None, *extra: str) -> tuple[Any, int, Reply]:
+        """One pytest session under the watch: its plugin, its exit and what it ran and read."""
         watching = Observer(self._root).watch()
         from testtorrent.blocks import Tracking  # under the watch, as pytest is
         from testtorrent.run import Run
 
         tracking = Tracking(self._root)
         run = Run(tracking, asked)
-        status = self._pytest(file, run, *extra)
+        status = self._pytest(files, run, *extra)
         lines, shared = tracking.finish()
         consumption = watching.close()
         # Whether the run is shared is decided first: a file is cut only for an answer that is.
         refusal = self._refusal or consumption.not_shared
-        if not refusal and (tracking.lost or file not in set(shared).union(*lines.values())):
+        # A file that did not collect has its own error; the others of a session still have their lists.
+        whole = [file for file in files if file not in run.broken]
+        seen = set(shared).union(*lines.values())
+        if not refusal and (tracking.lost or (whole and not seen & set(whole))):
             refusal = "coverage did not measure the whole run"
-        if not refusal and status not in (0, 1, 5):
+        if not refusal and status not in (0, 1, 5) and not (asked is None and status == 2 and run.broken):
             refusal = f"pytest exited {status}"
-        if not refusal and run.failures:
+        if not refusal and asked is not None and run.failures:
             refusal = "the file did not collect"
         if refusal:
             return run, status, {"refusal": " ".join(refusal.split())}
         return run, status, {
             "refusal": None,
-            "lines": {test: {p: sorted(n) for p, n in files.items()} for test, files in lines.items()},
+            "lines": {test: {p: sorted(n) for p, n in found.items()} for test, found in lines.items()},
             "shared": {path: sorted(n) for path, n in shared.items()},
             "consumed": consumption.consumed,
             "data": sorted(consumption.data),
             "started": consumption.started,
         }
 
-    def _watched(self, file: str) -> Reply:
-        """The tests of a file with what collecting them consumed."""
-        run, status, ran = self._run(file, None, "--collect-only")
-        if run.failures or status not in (0, 5):
-            return {"tests": [], "error": "\n".join(run.failures) or f"pytest exited {status}"}
-        return {"tests": run.collected, "ran": ran}
+    def _watched(self, files: list[str]) -> Reply:
+        """The tests of each file, why a file has none, and what the session consumed."""
+        # A name that is not there would end the whole session.
+        there = [file for file in files if (self._root / file).is_file()]
+        errors = {file: "no such file" for file in files if file not in there}
+        tests: dict[str, list[str]] = {}
+        if not there:
+            return {"tests": tests, "errors": errors, "ran": None}
+        run, status, ran = self._run(there, None, "--collect-only")
+        for name in run.collected:
+            tests.setdefault(name.split("::")[0], []).append(name)
+        for file in there:
+            # Its own error, or that of a directory above it.
+            found = [text for at, texts in run.broken.items() if file == at or file.startswith(f"{at}/") for text in texts]
+            if found:
+                errors[file] = "\n".join(found)
+        if status not in (0, 2, 5) or (status == 2 and not run.broken):
+            errors.update({file: errors.get(file) or "\n".join(run.failures) or f"pytest exited {status}" for file in there})
+            tests = {}
+        return {"tests": tests, "errors": errors, "ran": ran}
 
     def _answer(self, file: str, tests: list[str]) -> Reply:
-        run, _, ran = self._run(file, set(tests))
+        run, _, ran = self._run([file], set(tests))
         answers = {test: run.outcome(test) for test in tests}
         return {"tests": answers, "unasked": [t for t in run.collected if t not in tests], "ran": ran}
 
@@ -251,6 +338,86 @@ def _changed(path: Path, since: int) -> bool:
         return True
 
 
+def _capped(text: str) -> str:
+    return text.encode(errors="replace")[:_REPORT_BYTES].decode(errors="ignore")
+
+
+def _size(entries: Iterable[dict[str, str]]) -> int:
+    return sum(len(json.dumps(entry)) + 2 for entry in entries)
+
+
+def _packed(entries: Entries) -> Iterator[Entries]:
+    """The entries in order, cut so that each piece fits a line: the same entries, the same cuts."""
+    chunk: Entries = []
+    size = 0
+    for entry in entries:
+        grown = _size([entry])
+        if chunk and size + grown > _SET_BYTES:
+            yield chunk
+            chunk, size = [], 0
+        chunk.append(entry)
+        size += grown
+    if chunk:
+        yield chunk
+
+
+def _path(block: str) -> str:
+    return block.rpartition("#")[0]
+
+
+def _directory(entry: Mapping[str, str]) -> tuple[int, str]:
+    """Where a set puts an entry: the directory of its path; named values, which have none, first."""
+    path = entry.get("path") or (_path(entry["name"]) if entry["kind"] == "block" else None)
+    return (0, "") if path is None else (1, os.path.dirname(path))
+
+
+def _by_directory(entries: Entries) -> Iterator[Entries]:
+    """One set for each directory, its entries sorted, so that every file and pull request that used a
+    directory the same way sends the same bytes."""
+    ordered = sorted(entries, key=lambda e: (_directory(e), e["kind"], e.get("path") or e.get("name")))
+    for _, group in groupby(ordered, key=_directory):
+        yield from _packed(list(group))
+
+
+def _without_implied(root: Path, entries: Entries, having: set[str]) -> Entries:
+    """The entries but those another one makes certain.
+
+    That a name is there: its content or a block of it is consumed, or of something under it. That it
+    is there or not: the listing of the directory that would hold it says so, but for a symbolic link,
+    whose target a listing does not tell.
+    """
+    listed = {e["path"] for e in entries if e["kind"] == "listing"}
+    held = having | {e["path"] for e in entries if e["kind"] == "read"}
+    above = {str(parent) for path in held for parent in Path(path).parents}
+
+    def implied(entry: Mapping[str, str]) -> bool:
+        kind, path = entry["kind"], entry.get("path", "")
+        if kind == "exists":
+            if path in held or path in above or (path in listed and not (root / path).is_symlink()):
+                return True
+            parent = os.path.dirname(path) or "."
+            return parent in listed and os.path.lexists(root / path) and not (root / path).is_symlink()
+        if kind != "absent":
+            return False
+        # The first name on the way that is not a real directory decides it.
+        at, names = ".", path.split("/")
+        for depth, name in enumerate(names):
+            here = root / at / name
+            if here.is_symlink():
+                return False
+            if not here.is_dir():
+                decided = not here.exists() or depth + 1 < len(names)
+                return decided and at in listed
+            at = os.path.normpath(os.path.join(at, name))
+        return False
+
+    return [e for e in entries if not implied(e)]
+
+
+def _blocks_of(path: str, checksums: list[int] | None) -> list[str]:
+    return [f"{path}#{c}" for c in checksums or ()]
+
+
 def _entries(path: str, checksums: list[int]) -> list[dict[str, str]]:
     return [{"kind": "block", "name": f"{path}#{c}"} for c in sorted(set(checksums))]
 
@@ -265,31 +432,35 @@ def serve(requests: BinaryIO, out: BinaryIO, options: list[str]) -> None:
         try:
             if kind == "hello":
                 prover = Prover(Path(request["root"]), options)
-                reply = prover.ready()
+                _write(out, prover.ready())
             elif prover is None:
                 raise ValueError("no hello")
             else:
-                reply = _reply(prover, kind, request)
-        except Exception as error:  # the swarm counts what it asked as errored and goes on
-            reply = {"type": "error", "reason": " ".join(repr(error).split())}
-        out.write(json.dumps(reply).encode() + b"\n")
-        out.flush()
+                for line in _reply(prover, kind, request):
+                    _write(out, line)
+        except Exception as error:  # ends the reply: the swarm counts what it asked as errored and goes on
+            _write(out, {"type": "error", "reason": _capped(" ".join(repr(error).split()))})
 
 
-def _reply(prover: Prover, kind: str, request: Mapping[str, Any]) -> Reply:
+def _write(out: BinaryIO, line: Reply) -> None:
+    out.write(json.dumps(line).encode() + b"\n")
+    out.flush()
+
+
+def _reply(prover: Prover, kind: str, request: Mapping[str, Any]) -> Iterator[Reply]:
     match kind:
         case "goals":
-            return prover.goals()
+            yield from prover.goals()
         case "ask_piece":
-            return prover.ask_piece(request["piece"], request["asks"])
+            yield from prover.ask_piece(request["piece"], request["asks"])
         case "collect":
-            return prover.collect(request["file"])
+            yield from prover.collect(request["files"])
         case "blocks":
-            return prover.blocks(request["files"])
+            yield from prover.blocks(request["files"])
         case "bind":
             held = prover.bind(request["slot"])
             encoded = None if held is None else base64.b64encode(held).decode()
-            return {"type": "bound", "id": request["id"], "value": encoded}
+            yield {"type": "bound", "id": request["id"], "value": encoded}
         case _:
             raise ValueError(f"unknown request: {kind}")
 

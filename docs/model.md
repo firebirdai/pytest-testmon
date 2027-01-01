@@ -27,7 +27,7 @@ waits for them and prints. It holds their exit codes and counts.
 ## 2. The swarm and the prover
 
 The swarm's loop, what it holds and what it asks are in the swarm's `docs/swarm.md` and `docs/prover-protocol.md`.
-A prover lists a file's tests (`collect`), runs the asked tests of one file once (`ask_piece`) and names each
+A prover lists files' tests (`collect`), runs the asked tests of one file once (`ask_piece`) and names each
 file's current blocks (`blocks`). It has no discovery, split, set-up or clean-up question.
 
 ## 5. What "consumed" means

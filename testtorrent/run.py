@@ -23,6 +23,8 @@ class Run:
         self.collected: list[str] = []
         self.tests: dict[str, list[Any]] = {}
         self.failures: list[str] = []
+        # The same reports by the file or directory that did not collect.
+        self.broken: dict[str, list[str]] = {}
 
     def pytest_addoption(self, parser: Any) -> None:
         for flag in _FLAGS:
@@ -59,6 +61,7 @@ class Run:
     def pytest_collectreport(self, report: Any) -> None:
         if report.failed:
             self.failures.append(report.longreprtext)
+            self.broken.setdefault(report.nodeid.split("::")[0], []).append(report.longreprtext)
 
     def outcome(self, test: str) -> Reply:
         """`pass` only for a test that ran its call and failed nowhere; a skip is its own outcome."""

@@ -62,6 +62,49 @@ def root(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def _gathered(kind: str, readline: Callable[[], str]) -> dict[str, Any]:
+    """One streamed reply as one value: every set put back into what names it; `lines` keeps the stream."""
+    lines: list[dict[str, Any]] = []
+    sets: dict[str, list[dict[str, str]]] = {}
+    while True:
+        text = readline()
+        assert len(text.encode()) < 1 << 20, len(text)
+        line = json.loads(text)
+        lines.append(line)
+        if line["type"] in ("ready", "bound", "error", "end"):
+            break
+        if line["type"] == "set":
+            assert line["id"] not in sets
+            sets[line["id"]] = line["consumed"]
+
+    def whole(line: dict[str, Any]) -> dict[str, Any]:
+        found = {k: v for k, v in line.items() if k not in ("type", "sets")}
+        if "sets" in line:
+            found["consumed"] = [e for label in line["sets"] for e in sets[label]] + line["consumed"]
+        return found
+
+    match kind, lines[-1]["type"]:
+        case "goals", "end":
+            reply: dict[str, Any] = {"files": [line["file"] for line in lines[:-1]]}
+        case "collect", "end":
+            files: dict[str, Any] = {}
+            tests: list[str] = []
+            for line in lines[:-1]:
+                if line["type"] == "test":
+                    tests.append(line["name"])
+                elif line["type"] == "collected":
+                    files[line["file"]] = {"tests": tests, **whole(line)}
+                    tests = []
+            reply = {"files": files}
+        case "ask_piece", "end":
+            reply = {"answers": [whole(line) for line in lines if line["type"] == "answer"]}
+        case "blocks", "end":
+            reply = {"files": {line["file"]: line["entries"] for line in lines[:-1]}}
+        case _:
+            reply = lines[-1]
+    return {**reply, "lines": lines}
+
+
 @pytest.fixture
 def start(root: Path) -> Iterator[Callable[..., Send]]:
     started: list[subprocess.Popen[str]] = []
@@ -78,9 +121,14 @@ def start(root: Path) -> Iterator[Callable[..., Send]]:
 
         def send(type: str, **fields: Any) -> dict[str, Any]:
             assert process.stdin and process.stdout
-            process.stdin.write(json.dumps({"type": type, **fields}) + "\n")
+            one = fields.pop("file", None)
+            if one:
+                process.stdin.write(json.dumps({"type": type, "files": [one]}) + "\n")
+            else:
+                process.stdin.write(json.dumps({"type": type, **fields}) + "\n")
             process.stdin.flush()
-            return json.loads(process.stdout.readline())
+            reply = _gathered(type, process.stdout.readline)
+            return {**reply["files"][one], "lines": reply["lines"]} if one else reply
 
         ready = send("hello", protocol=1, root=str(root))
         assert ready["sharing"] is True or not environment, ready
@@ -137,7 +185,6 @@ def test_only_the_asked_tests_run(start: Callable[..., Send]) -> None:
     send = start()
     reply = send("ask_piece", piece="test_sum.py", asks=[{"id": "a", "test": "test_sum.py::test_sum"}])
     assert [a["id"] for a in reply["answers"]] == ["a"]
-    assert "test_sum.py::test_wrong" in reply["unasked"]
 
 
 def test_a_test_that_is_not_there_is_not_run(start: Callable[..., Send]) -> None:
@@ -236,11 +283,13 @@ def test_a_failing_test_names_what_it_consumed(start: Callable[..., Send]) -> No
 
 
 def test_an_existence_check_consumes_presence_not_content(root: Path, start: Callable[..., Send]) -> None:
-    (root / "data.txt").write_text("unread")
-    (root / "test_there.py").write_text("import os\ndef test_there():\n    assert os.path.exists('data.txt')\n")
+    # In a directory nothing lists: a listing would say it already.
+    (root / "data").mkdir()
+    (root / "data/file.txt").write_text("unread")
+    (root / "test_there.py").write_text("import os\ndef test_there():\n    assert os.path.exists('data/file.txt')\n")
     answer = _piece(start(), "test_there.py")["test_there"]
     assert answer["outcome"] == "pass"
-    assert [e["kind"] for e in answer["consumed"] if e.get("path") == "data.txt"] == ["exists"]
+    assert [e["kind"] for e in answer["consumed"] if e.get("path") == "data/file.txt"] == ["exists"]
 
 
 def test_blocks_answers_any_file_and_never_raises(root: Path, start: Callable[..., Send]) -> None:
@@ -625,3 +674,145 @@ def test_a_file_executed_by_two_pieces_is_cut_once(root: Path, start: Callable[.
     watched = time.monotonic() - started
     assert reply["answers"][0]["consumed"]
     assert watched <= 2 * alone, f"{watched:.2f}s against {alone:.2f}s of plain pytest"
+
+
+def _long_tree(root: Path, modules: int) -> list[str]:
+    """Modules with names so long that naming a few hundred of them overflows a line."""
+    package = f"{'p' * 200}.{'q' * 200}"
+    directory = root / package.replace(".", "/")
+    directory.mkdir(parents=True)
+    names = [f"m{n}{'r' * 200}" for n in range(modules)]
+    for name in names:
+        (directory / f"{name}.py").write_text("X = 1\n")
+    return [f"{package}.{name}" for name in names]
+
+
+def _entry_set(entries: list[dict[str, str]]) -> set[str]:
+    return {json.dumps(e, sort_keys=True) for e in entries}
+
+
+def test_what_every_test_consumed_is_sent_once_in_sets(root: Path, start: Callable[..., Send]) -> None:
+    modules = _long_tree(root, 1800)
+    (root / "lib.py").write_text("".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(30)))
+    (root / "test_many.py").write_text(
+        "import pytest\nimport lib\n" + "".join(f"import {m}\n" for m in modules[:900])
+        + "\n@pytest.mark.parametrize('n', range(30))\ndef test_n(n):\n    assert getattr(lib, f'f{n}')() == n\n"
+        + "\ndef test_lazy():\n" + "".join(f"    import {m}\n" for m in modules[900:])
+    )
+    send = start()
+    tests = send("collect", file="test_many.py")["tests"]
+    reply = send("ask_piece", piece="test_many.py", asks=[{"id": t, "test": t} for t in tests])
+    lines = reply["lines"]
+    kinds = [line["type"] for line in lines]
+    assert kinds == ["set"] * kinds.count("set") + ["answer"] * 31 + ["end"], kinds
+    sets = {line["id"]: line["consumed"] for line in lines if line["type"] == "set"}
+    answers = {line["id"].split("::")[1]: line for line in lines if line["type"] == "answer"}
+    common = answers["test_n[0]"]["sets"]
+    assert len(common) > 1 and all(answers[f"test_n[{n}]"]["sets"] == common for n in range(30))
+    # The lazy test's own imports are too long for its line: sets that only it names.
+    assert answers["test_lazy"]["sets"][: len(common)] == common and len(answers["test_lazy"]["sets"]) > len(common)
+    assert all(len(a["consumed"]) <= 2 for a in answers.values())
+    sent = [e for label in common for e in sets[label]]
+    assert len(_entry_set(sent)) == len(sent) >= 900
+    # One directory to a set.
+    for label, entries in sets.items():
+        paths = [e.get("path") or (e["name"].rpartition("#")[0] if e["kind"] == "block" else None) for e in entries]
+        assert len({None if p is None else os.path.dirname(p) for p in paths}) == 1, label
+    # What a test needs is what it needs asked alone.
+    for name in ("test_n[3]", "test_lazy"):
+        test = f"test_many.py::{name}"
+        (alone,) = send("ask_piece", piece="test_many.py", asks=[{"id": test, "test": test}])["answers"]
+        (together,) = [a for a in reply["answers"] if a["id"] == test]
+        assert _entry_set(alone["consumed"]) == _entry_set(together["consumed"]), name
+
+
+def test_a_collection_too_long_for_a_line_comes_in_sets(root: Path, start: Callable[..., Send]) -> None:
+    modules = _long_tree(root, 1800)
+    (root / "test_many.py").write_text("".join(f"import {m}\n" for m in modules) + "def test_one():\n    pass\n")
+    reply = start()("collect", file="test_many.py")
+    kinds = [line["type"] for line in reply["lines"]]
+    assert kinds == ["set"] * (len(kinds) - 3) + ["test", "collected", "end"] and len(kinds) > 4, kinds
+    assert len(reply["consumed"]) >= 1800 and not reply["lines"][-2]["consumed"]
+
+
+def test_each_reply_that_lists_is_one_line_an_item(root: Path, start: Callable[..., Send]) -> None:
+    send = start()
+    assert [line["type"] for line in send("goals")["lines"]] == ["goal", "goal", "end"]
+    assert [line["type"] for line in send("blocks", files=["app.py", "gone.py"])["lines"]] == ["parts", "parts", "end"]
+    (root / "test_broken.py").write_text("import nothing_here\n")
+    last = send("collect", file="test_broken.py")["lines"]
+    assert [line["type"] for line in last] == ["collected", "end"] and last[0]["error"] and last[0]["not_shared"], last
+
+
+def test_two_files_that_import_a_package_send_the_same_sets_for_it(root: Path, start: Callable[..., Send]) -> None:
+    (root / "pkg/sub").mkdir(parents=True)
+    for module in ("pkg/__init__.py", "pkg/one.py", "pkg/sub/__init__.py", "pkg/sub/two.py"):
+        (root / module).write_text("def f():\n    return 1\n")
+    (root / "test_a.py").write_text("import pkg.one, pkg.sub.two\n\ndef test_a():\n    assert pkg.one.f\n")
+    (root / "test_b.py").write_text("import os\nimport pkg.sub.two, pkg.one\n\ndef test_b():\n    assert os\n\ndef test_c():\n    pass\n")
+    send = start()
+
+    def sets(reply: dict[str, Any]) -> set[str]:
+        found = [line["consumed"] for line in reply["lines"] if line["type"] == "set"]
+        return {json.dumps(c) for c in found if "pkg/" in json.dumps(c)}
+
+    first, second = (sets(send("collect", file=f"test_{n}.py")) for n in "ab")
+    assert first == second and len(first) == 2, (first, second)
+    asked = [
+        sets(send("ask_piece", piece=f, asks=[{"id": t, "test": t} for t in send("collect", file=f)["tests"]]))
+        for f in ("test_a.py", "test_b.py")
+    ]
+    assert asked[0] == asked[1] == first, asked
+
+
+def test_a_fact_another_one_makes_certain_is_not_sent(root: Path, start: Callable[..., Send]) -> None:
+    (root / "data/deep").mkdir(parents=True)
+    (root / "other").mkdir()
+    (root / "data/there.txt").write_text("1")
+    (root / "data/read.txt").write_text("1")
+    (root / "data/dangling").symlink_to("nowhere")
+    (root / "lib.py").write_text(_LIB)
+    body = (
+        "import lib\nos.listdir('data')\nopen('data/read.txt').read()\n"
+        "for name in ('data/there.txt', 'data/read.txt', 'data/gone', 'data/gone/more', 'data/there.txt/under',\n"
+        "             'data/dangling', 'data/deep/gone', 'other/gone'):\n    os.path.exists(name)"
+    )
+    names = _shared(_answer(root, start(), body))
+    probes = {(k, p) for k, p in names if k in ("exists", "absent") and p.startswith(("data", "other", "lib"))}
+    # What no listing tells: a link's target, and what is in a directory that was not listed.
+    assert {("absent", "data/dangling"), ("absent", "data/deep/gone"), ("absent", "other/gone")} <= probes, probes
+    assert all(p == "data/dangling" or p.startswith(("data/deep/", "other/")) for _, p in probes), probes
+    assert ("read", "data/read.txt") in names and ("listing", "data") in names
+
+
+def test_many_files_are_collected_in_one_session(root: Path, start: Callable[..., Send]) -> None:
+    log = Path(tempfile.mkdtemp()) / "imports"
+    (root / "conftest.py").write_text(f"with open('{log}', 'a') as log:\n    log.write('x')\n")
+    (root / "slow.py").write_text("import time\ntime.sleep(0.3)\nNAMES = ['a', 'b']\n")
+    files = [f"test_many_{n}.py" for n in range(50)]
+    for file in files:
+        (root / file).write_text(
+            "import pytest\nimport slow\n\n@pytest.mark.parametrize('name', slow.NAMES)\ndef test_name(name):\n    pass\n"
+        )
+    (root / "test_broken.py").write_text("import nothing_here\n")
+    asked = [*files[:25], "test_broken.py", "test_gone.py", *files[25:]]
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:pytest-testmon"]
+    started = time.monotonic()
+    subprocess.run([*command, "--collect-only", *files], cwd=root, check=True, capture_output=True)
+    alone = time.monotonic() - started
+    log.write_text("")
+    send = start()
+    started = time.monotonic()
+    reply = send("collect", files=asked)
+    watched = time.monotonic() - started
+    assert log.read_text() == "x"
+    assert watched <= 3 * alone + 1, f"{watched:.2f}s against {alone:.2f}s of plain --collect-only"
+    found = reply["files"]
+    assert list(found) == asked
+    for file in files:
+        assert found[file]["tests"] == [f"{file}::test_name[a]", f"{file}::test_name[b]"] and "error" not in found[file]
+        assert _blocks(found[file], "slow.py") and _blocks(found[file], file), file
+    for file in ("test_broken.py", "test_gone.py"):
+        assert found[file]["tests"] == [] and found[file]["error"] and found[file]["not_shared"], found[file]
+    # Imports are paid once: which file used one is not observable, so every file consumes the session's.
+    assert len({json.dumps(line["sets"]) for line in reply["lines"] if line.get("sets") and line["type"] == "collected"}) == 1
