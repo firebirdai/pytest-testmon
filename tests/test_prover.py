@@ -224,6 +224,14 @@ def test_a_run_names_the_values_it_consumed(root: Path, start: Callable[..., Sen
     assert answer["outcome"] == "pass" and "COLOUR" in _names(answer)
 
 
+def test_an_existence_check_consumes_presence_not_content(root: Path, start: Callable[..., Send]) -> None:
+    (root / "data.txt").write_text("unread")
+    (root / "test_there.py").write_text("import os\ndef test_there():\n    assert os.path.exists('data.txt')\n")
+    answer = _piece(start(), "test_there.py")["test_there"]
+    assert answer["outcome"] == "pass"
+    assert [e["kind"] for e in answer["consumed"] if e.get("path") == "data.txt"] == ["exists"]
+
+
 def test_a_subprocess_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
     (root / "test_child.py").write_text("import subprocess\ndef test_child():\n    subprocess.run(['true'])\n")
     assert _piece(start(), "test_child.py")["test_child"]["not_shared"]
