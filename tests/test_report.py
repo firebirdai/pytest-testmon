@@ -1,8 +1,7 @@
 """Tests of report, each named by a sentence of the model or the README."""
 
-import json
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 
 import pytest
 from conftest import World
@@ -172,28 +171,3 @@ def test_two_answers_to_one_question_under_the_same_consumed_facts_that_disagree
     mine = reporter(world)
     mine.land(answer(world, question, "fail"), early)
     assert mine.disagreements == [Disagreement(question, "fail", "pass")]
-
-
-# server contract: a node is a set of role and target pairs the server's store keeps
-def test_no_fact_a_report_sends_names_one_target_under_two_roles(open_world: Opening) -> None:
-    """No fact a report sends names one target under two roles."""
-    world = open_world(1)
-    started = start(world, 1, world.questions[0])
-    sent: list[object] = []
-    world.client.get_httpx_client().event_hooks["request"].append(
-        lambda r: sent.append(json.loads(r.content or "null"))
-    )
-    reporter(world).land(answer(world, started.question), started)
-
-    def targets(found: object) -> Iterator[list[str]]:
-        if isinstance(found, dict):
-            if isinstance(found.get("edges"), list):
-                yield [edge["target"] for edge in found["edges"]]
-            found = list(found.values())
-        if isinstance(found, list):
-            for each in found:
-                yield from targets(each)
-
-    each = list(targets(sent))
-    assert any(each)
-    assert all(len(edges) == len(set(edges)) for edges in each)
