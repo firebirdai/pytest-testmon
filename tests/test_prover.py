@@ -568,3 +568,14 @@ def test_a_collection_that_was_not_watched_through_is_not_shared(root: Path, sta
     (root / "test_child.py").write_text("import subprocess\nsubprocess.run(['true'])\ndef test_child():\n    pass\n")
     reply = start()("collect", file="test_child.py")
     assert reply["not_shared"] and "consumed" not in reply and reply["tests"], reply
+
+
+@pytest.mark.parametrize("directory", ["ignored", "__pycache__"])
+def test_a_new_file_that_would_shadow_an_import_changes_a_consumed_name(
+    root: Path, start: Callable[..., Send], directory: str
+) -> None:
+    (root / ".gitignore").write_text("ignored/\n")
+    (root / directory).mkdir()
+    (root / "conftest.py").write_text(f"import sys\nsys.path.insert(0, '{directory}')\n")
+    answer = _answer(root, start(), "import app")
+    assert _covered(answer, "listing", directory), answer["consumed"]

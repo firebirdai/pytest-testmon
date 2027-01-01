@@ -172,10 +172,11 @@ class _Reading:
         if path in self.created:
             return
         if _cache(path):
-            # Compiled files are made from consumed sources; anything else there is in no state.
-            if not (absent or exists or listed or path.endswith((".pyc", "__pycache__", ".pytest_cache"))):
-                if _under(path, self.root) is not None:
-                    raise _Refused("a file in a cache directory")
+            # Compiled files are made from consumed sources, and a look at the directory itself reads
+            # nothing; anything else there is in no state, so a later file would change nothing.
+            looked = path.endswith(("__pycache__", ".pytest_cache")) and not listed
+            if not (looked or path.endswith(".pyc")) and _under(path, self.root) is not None:
+                raise _Refused("a file in a cache directory")
             return
         if any(_under(path, prefix) is not None for prefix in _BUILTIN):
             return
