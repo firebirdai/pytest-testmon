@@ -163,4 +163,7 @@ def _bound() -> list[str]:
     # coverage resolves the user's install directory; a missing one holds nothing.
     user = site.getuserbase()
     missing = [] if os.path.exists(user) else [user]
+    # A venv marker is looked for beside this client's own directory; an absent one holds nothing.
+    marker = os.path.join(os.path.dirname(client), "pyvenv.cfg")
+    missing += [] if os.path.exists(marker) else [marker]
     return sorted({*interpreter, *missing, client, *system, *devices, *terminal, own})
