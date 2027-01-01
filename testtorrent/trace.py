@@ -9,7 +9,9 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-_EVENTS = "trace=%file,%process,%network,getdents64"
+# Only what a consumed name or a refusal comes from: names, programs and processes, peers, listings.
+# Every other call runs unstopped.
+_EVENTS = "trace=%file,execve,execveat,clone,clone3,fork,vfork,connect,sendto,sendmsg,sendmmsg,getdents64"
 _NONE = "no file trace"
 # Where strace writes, handed across the one re-execution; taken out of the environment at once.
 _HANDED = "TESTTORRENT_TRACE"
