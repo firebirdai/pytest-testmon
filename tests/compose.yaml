@@ -8,28 +8,21 @@ x-server: &server
     target: runtime
   environment:
     PROOF_DB_URL: http://fluree:8090
+    # The server holds one project, whose key this is. The store is dropped after the session.
+    TESTMON_TOKEN: &key testtorrent-client-tests
 services:
   fluree:
     image: fluree/server:5.0.3@sha256:87bdab2abfffabecba9f154d1beb3552f59e836af18209f4305a784e4c27befd
-  migrate:
-    <<: *server
-    command: [migrate]
-    volumes: ["state:/data"]
-    depends_on:
-      fluree: {condition: service_healthy}
   server:
     <<: *server
-    volumes: ["state:/data"]
     depends_on:
-      migrate: {condition: service_completed_successfully}
+      fluree: {condition: service_healthy}
   tests:
     build: {context: .., dockerfile: tests/Dockerfile}
     user: "1000:1000"
-    volumes: ["..:/src:ro", "state:/server:ro"]
+    volumes: ["..:/src:ro"]
     environment:
       TESTTORRENT_URL: http://server:8765
-      TESTTORRENT_API_KEY_FILE: /server/state/token
+      TESTTORRENT_API_KEY: *key
     depends_on:
       server: {condition: service_started}
-volumes:
-  state:

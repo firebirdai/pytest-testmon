@@ -45,7 +45,7 @@ class Run:
 
 @pytest.fixture(scope="session")
 def server() -> Server:
-    """Wait for the server to be ready and read its project key."""
+    """Wait for the server to be ready and take its project key."""
     url = os.environ["TESTTORRENT_URL"]
     deadline = time.monotonic() + 120
     while True:
@@ -56,7 +56,7 @@ def server() -> Server:
             if time.monotonic() > deadline:
                 raise
             time.sleep(0.5)
-    return Server(url, Path(os.environ["TESTTORRENT_API_KEY_FILE"]).read_text().strip())
+    return Server(url, os.environ["TESTTORRENT_API_KEY"])
 
 
 @dataclass(frozen=True)
