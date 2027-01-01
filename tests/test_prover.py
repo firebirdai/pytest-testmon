@@ -104,6 +104,14 @@ def _blocks(answer: dict[str, Any], path: str) -> set[str]:
     return {e["name"] for e in answer["consumed"] if e["kind"] == "block" and e["name"].startswith(f"{path}#")}
 
 
+def test_ready_names_the_values_every_answer_consumes(root: Path, start: Callable[..., Send]) -> None:
+    send = start()
+    always = send("hello", protocol=1, root=str(root))["always"]
+    assert "package:cpython" in always
+    answer = _piece(send, "test_other.py")["test_other"]
+    assert set(always) <= {f"{e['kind']}:{e.get('name')}" for e in answer["consumed"]}
+
+
 def test_goals_are_the_test_files(start: Callable[..., Send]) -> None:
     assert start()("goals")["files"] == ["test_other.py", "test_sum.py"]
 

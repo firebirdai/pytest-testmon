@@ -35,7 +35,8 @@ class Prover:
 
     def ready(self) -> Reply:
         sharing = self._unavailable or True
-        return {"type": "ready", "protocol": 1, "sharing": sharing, "omit": _OMIT}
+        always = list(binds.ALWAYS_BOUND)
+        return {"type": "ready", "protocol": 1, "sharing": sharing, "omit": _OMIT, "always": always}
 
     def goals(self) -> Reply:
         """The files pytest's own rules take tests from; nothing is imported."""
