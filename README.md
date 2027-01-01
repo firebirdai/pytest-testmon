@@ -8,8 +8,11 @@ The prover knows pytest only.
 python -m testtorrent.prover [PYTEST OPTION ...]
 ```
 
-- `goals` names one discovery question for each test file; its answer names one question for each test.
-- Each question runs in its own forked process under `strace`, and its answer names what was consumed.
+- `goals` names the files that hold tests; `collect` lists the tests of one file.
+- A piece (one test file and the tests asked of it) runs once, in a forked process under `strace`. Each
+  test's answer names the Python blocks it executed, found by stock testmon (`testtorrent/blocks.py`), and
+  the other files and named values the run consumed.
+- The messages are in `PROTOCOL-ADDITIONS.md`.
 - What could not be observed is not shared: a subprocess, a network, a live thread, a file outside the
   root, the whole environment listed, or any pytest option on the prover's command line.
 - A test that did not run is `not_run`, never `pass`.

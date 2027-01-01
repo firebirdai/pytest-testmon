@@ -2,6 +2,7 @@
 
 import json
 import os
+import site
 import sys
 import time
 from dataclasses import dataclass
@@ -159,4 +160,7 @@ def _bound() -> list[str]:
     # An editable install of this client puts its own directory on the import path.
     client = str(Path(__file__).resolve().parents[1])
     interpreter = {sys.base_prefix, sys.prefix, sys.exec_prefix}
-    return sorted({*interpreter, client, *system, *devices, *terminal, own})
+    # coverage resolves the user's install directory; a missing one holds nothing.
+    user = site.getuserbase()
+    missing = [] if os.path.exists(user) else [user]
+    return sorted({*interpreter, *missing, client, *system, *devices, *terminal, own})

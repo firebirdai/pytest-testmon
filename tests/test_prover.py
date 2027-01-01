@@ -88,13 +88,20 @@ def start(root: Path) -> Iterator[Callable[..., Send]]:
         assert process.wait(timeout=30) == 0
 
 
-def _test(send: Send, file: str = "test_sum.py") -> dict[str, Any]:
-    question = {"piece": file, "rule": "pytest.file", "parameters": {"file": file}}
-    return send("ask", id="q", question=question)
+def _piece(send: Send, file: str = "test_sum.py", *names: str) -> dict[str, dict[str, Any]]:
+    """Ask these tests of one file, or all of them; each answer by its test's name."""
+    ids = send("collect", file=file)["tests"]
+    asks = [{"id": i, "test": i} for i in ids if not names or i.split("::")[1] in names]
+    reply = send("ask_piece", piece=file, asks=asks)
+    return {a["id"].split("::")[1]: a for a in reply["answers"]}
 
 
-def _names(reply: dict[str, Any]) -> set[str]:
-    return {e.get("path") or e.get("name") for e in reply["consumed"]}
+def _names(answer: dict[str, Any]) -> set[str]:
+    return {e.get("path") or e.get("name") for e in answer["consumed"]}
+
+
+def _blocks(answer: dict[str, Any], path: str) -> set[str]:
+    return {e["name"] for e in answer["consumed"] if e["kind"] == "block" and e["name"].startswith(f"{path}#")}
 
 
 def test_goals_are_the_test_files(start: Callable[..., Send]) -> None:
@@ -102,28 +109,125 @@ def test_goals_are_the_test_files(start: Callable[..., Send]) -> None:
     assert [q["ref"] for q in goals] == ["test_other.py", "test_sum.py"]
 
 
-def test_one_answer_for_the_file_carries_each_test(root: Path, start: Callable[..., Send]) -> None:
-    reply = _test(start())
-    outcomes = {t["id"].split("::")[1]: t["outcome"] for t in reply["tests"]}
-    assert reply["outcome"] == "fail"
+def test_each_test_of_a_piece_has_its_own_outcome(start: Callable[..., Send]) -> None:
+    answers = _piece(start())
+    outcomes = {name: a["outcome"] for name, a in answers.items()}
     assert outcomes["test_sum"] == "pass" and outcomes["test_wrong"] == "fail"
-    assert outcomes["test_skipped"] == "skip"
+    assert outcomes["test_skipped"] == "not_run"
 
 
-def test_a_file_names_what_its_run_consumed(root: Path, start: Callable[..., Send]) -> None:
-    (root / "test_env.py").write_text("import os\nimport app\ndef test_env():\n    os.environ.get('COLOUR')\n")
+def test_only_the_asked_tests_run(start: Callable[..., Send]) -> None:
     send = start()
-    reply = _test(send, "test_env.py")
-    assert reply["outcome"] == "pass"
-    assert {"app.py", "test_env.py", "COLOUR"} <= _names(reply)
+    reply = send("ask_piece", piece="test_sum.py", asks=[{"id": "a", "test": "test_sum.py::test_sum"}])
+    assert [a["id"] for a in reply["answers"]] == ["a"]
+    assert "test_sum.py::test_wrong" in reply["unasked"]
+
+
+def test_a_test_that_is_not_there_is_not_run(start: Callable[..., Send]) -> None:
+    reply = start()("ask_piece", piece="test_sum.py", asks=[{"id": "a", "test": "test_sum.py::test_gone"}])
+    assert reply["answers"] == [{"id": "a", "outcome": "not_run"}]
+
+
+_LIB = """\
+LIMIT = 10
+
+
+def first():
+    # one
+    return 1
+
+
+def second():
+    return 2
+"""
+_USES = """\
+import pytest
+
+import lib
+
+
+@pytest.fixture(scope="module")
+def shared():
+    return lib.LIMIT
+
+
+def test_a(shared):
+    assert lib.first() == 1
+
+
+def test_b(shared):
+    assert lib.second() == 2
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_n(n):
+    assert n
+"""
+
+
+def _lib(root: Path, send: Send) -> dict[str, set[str]]:
+    (root / "lib.py").write_text(_LIB)
+    (root / "test_lib.py").write_text(_USES)
+    answers = _piece(send, "test_lib.py")
+    assert {a["outcome"] for a in answers.values()} == {"pass"}
+    held = [e for a in answers.values() for e in a["consumed"] if e.get("path") == "lib.py"]
+    assert all(e["kind"] == "exists" for e in held), held
+    return {name: _blocks(a, "lib.py") for name, a in answers.items()}
+
+
+def _gone(root: Path, send: Send, held: dict[str, set[str]], old: str, new: str) -> set[str]:
+    """The tests that lost a block to this edit of the library."""
+    (root / "lib.py").write_text(_LIB.replace(old, new))
+    now = {e["name"] for e in send("blocks", files=["lib.py"])["files"]["lib.py"]}
+    return {name for name, blocks in held.items() if blocks - now}
+
+
+def test_a_body_edit_reaches_only_the_test_that_ran_it(root: Path, start: Callable[..., Send]) -> None:
+    send = start()
+    held = _lib(root, send)
+    assert held["test_a"] != held["test_b"]
+    assert {"test_n[1]", "test_n[2]"} <= set(held)
+    assert _gone(root, send, held, "return 1", "return 3") == {"test_a"}
+
+
+def test_a_module_line_edit_reaches_every_test_of_the_importing_file(
+    root: Path, start: Callable[..., Send]
+) -> None:
+    send = start()
+    held = _lib(root, send)
+    assert _gone(root, send, held, "LIMIT = 10", "LIMIT = 11") == set(held)
+
+
+def test_a_comment_or_a_new_function(root: Path, start: Callable[..., Send]) -> None:
+    send = start()
+    held = _lib(root, send)
+    # testmon's checksum is of the syntax tree: a comment is not in it.
+    assert _gone(root, send, held, "# one", "# changed") == set()
+    # A new function adds its `def` to the module block, as in testmon.
+    added = _gone(root, send, held, "def second", "def third():\n    return 3\n\n\ndef second")
+    assert added == set(held)
+
+
+def test_a_file_that_does_not_parse_is_held_whole(root: Path, start: Callable[..., Send]) -> None:
+    (root / "bad.py").write_text("def (:\n")
+    files = start()("blocks", files=["bad.py", "gone.py"])["files"]
+    assert files == {"bad.py": [{"kind": "read", "path": "bad.py"}], "gone.py": [{"kind": "absent", "path": "gone.py"}]}
+
+
+def test_a_failing_test_names_what_it_consumed(start: Callable[..., Send]) -> None:
+    assert _blocks(_piece(start(), "test_sum.py", "test_wrong")["test_wrong"], "app.py")
+
+
+def test_a_run_names_the_values_it_consumed(root: Path, start: Callable[..., Send]) -> None:
+    (root / "test_env.py").write_text("import os\ndef test_env():\n    os.environ.get('COLOUR')\n")
+    answer = _piece(start(), "test_env.py")["test_env"]
+    assert answer["outcome"] == "pass" and "COLOUR" in _names(answer)
 
 
 def test_a_subprocess_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
     (root / "test_child.py").write_text("import subprocess\ndef test_child():\n    subprocess.run(['true'])\n")
-    assert _test(start(), "test_child.py")["not_shared"]
+    assert _piece(start(), "test_child.py")["test_child"]["not_shared"]
 
 
-def test_an_answer_under_command_line_options_is_not_shared(
-    start: Callable[..., Send],
-) -> None:
-    assert _test(start("-x"))["not_shared"] == "command-line options"
+def test_an_answer_under_command_line_options_is_not_shared(start: Callable[..., Send]) -> None:
+    assert _piece(start("-x"), "test_other.py")["test_other"]["not_shared"] == "command-line options"

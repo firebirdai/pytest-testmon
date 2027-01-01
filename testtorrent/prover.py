@@ -22,33 +22,6 @@ _OPTIONS = "command-line options"
 Reply = dict[str, Any]
 
 
-class _Reports:
-    """A pytest plugin collecting what one run reported."""
-
-    def __init__(self) -> None:
-        self.tests: list[Any] = []
-        self.failures: list[str] = []
-
-    def pytest_runtest_logreport(self, report: Any) -> None:
-        self.tests.append(report)
-
-    def pytest_collectreport(self, report: Any) -> None:
-        if report.failed:
-            self.failures.append(report.longreprtext)
-
-    def results(self) -> list[Reply]:
-        """One outcome per test: the worst of its set-up, call and clean-up."""
-        found: dict[str, str] = {}
-        for report in self.tests:
-            if report.failed:
-                found[report.nodeid] = "fail"
-            elif report.skipped:
-                found.setdefault(report.nodeid, "skip")
-            elif report.when == "call":
-                found.setdefault(report.nodeid, "pass")
-        return [{"id": i, "outcome": o} for i, o in found.items()]
-
-
 class Prover:
     """Holds the root, the pytest options and why nothing can be shared."""
 
@@ -69,36 +42,95 @@ class Prover:
         questions = [_question(f) for f in test_files(self._root)]
         return {"type": "goals", "questions": questions}
 
-    def ask(self, id: str, question: Mapping[str, Any]) -> Reply:
-        file = question["parameters"]["file"]
-        answered = self._forked(lambda: self._answer(file))
-        if "died" in answered:
-            reason = answered["died"]
-            answered = {"outcome": "fail", "not_shared": reason, "report": reason}
-        return {"type": "answer", "id": id, **answered}
+    def ask_piece(self, piece: str, asks: list[Mapping[str, str]]) -> Reply:
+        """The asked tests of one file, in one run."""
+        tests = [a["test"] for a in asks]
+        answered = self._forked(lambda: self._answer(piece, tests))
+        died = answered.get("died")
+        if died:
+            lost = {"outcome": "fail", "not_shared": died, "report": died}
+            answered = {"tests": {t: lost for t in tests}, "unasked": []}
+        answers = [{"id": a["id"], **answered["tests"][a["test"]]} for a in asks]
+        return {"type": "answers", "piece": piece, "answers": answers, "unasked": answered["unasked"]}
 
-    def _answer(self, file: str) -> Reply:
-        """The whole file in one run, and what that run read."""
-        watching = Observer(self._root).watch()
+    def collect(self, file: str) -> Reply:
+        found = self._forked(lambda: self._collect(file))
+        return {"type": "collected", "file": file, **found}
+
+    def blocks(self, files: list[str]) -> Reply:
+        found = self._forked(lambda: self._blocks(files))
+        return {"type": "blocks", **found}
+
+    def _pytest(self, file: str, run: Any, *extra: str) -> int:
+        fixed = ["-q", "-p", "no:cacheprovider", "-p", "no:testmon", f"--rootdir={self._root}"]
         import pytest  # imported in the forked child, under its watch
 
-        reports = _Reports()
-        fixed = ["-q", "-p", "no:cacheprovider", f"--rootdir={self._root}"]
-        target = str(self._root / file)
-        status = int(pytest.main([*fixed, *self._options, target], plugins=[reports]))
+        return int(pytest.main([*fixed, *extra, *self._options, str(self._root / file)], plugins=[run]))
+
+    def _collect(self, file: str) -> Reply:
+        from testtorrent.run import Run
+
+        run = Run(None, None)
+        status = self._pytest(file, run, "--collect-only")
+        if run.failures or status not in (0, 5):
+            return {"tests": [], "error": "\n".join(run.failures) or f"pytest exited {status}"}
+        return {"tests": run.collected}
+
+    def _blocks(self, files: list[str]) -> Reply:
+        from testtorrent.blocks import checksums
+
+        found: dict[str, list[dict[str, str]]] = {}
+        for file in files:
+            sums = checksums(self._root / file)
+            if sums is None:
+                kind = "read" if (self._root / file).is_file() else "absent"
+                found[file] = [{"kind": kind, "path": file}]
+            else:
+                found[file] = _entries(file, sums)
+        return {"files": found}
+
+    def _answer(self, file: str, tests: list[str]) -> Reply:
+        watching = Observer(self._root).watch()
+        from testtorrent.blocks import Tracking, executed  # under the watch, as pytest is
+        from testtorrent.run import Run
+
+        tracking = Tracking(self._root)
+        run = Run(tracking, set(tests))
+        status = self._pytest(file, run)
+        lines, shared = tracking.finish()
+        measured = set(shared).union(*(set(files) for files in lines.values()))
+        used: dict[str, list[dict[str, str]]] = {}
+        whole: set[str] = set()
+        for test in tests:
+            files = lines.get(test, {})
+            used[test] = []
+            for path in sorted({*files, *shared}):
+                sums = executed(self._root / path, {*files.get(path, ()), *shared.get(path, ())})
+                if sums is None:
+                    whole.add(path)
+                else:
+                    used[test] += _entries(path, sums)
         consumption = watching.close()
-        failed = reports.failures or any(r.failed for r in reports.tests) or status not in (0, 5)
-        reply: Reply = {"outcome": "fail" if failed else "pass", "tests": reports.results()}
-        if failed:
-            shown = [r.longreprtext for r in reports.tests if r.failed] + reports.failures
-            report = "\n".join(shown) or f"pytest exited {status}"
-            reply["report"] = report.encode()[:65536].decode(errors="ignore")
         refusal = self._refusal or consumption.not_shared
-        if refusal:
-            reply["not_shared"] = " ".join(refusal.split())
-        else:
-            reply["consumed"] = list(consumption.consumed)
-        return reply
+        if not refusal and (tracking.lost or file not in measured):
+            refusal = "coverage did not measure the whole run"
+        if not refusal and status not in (0, 1, 5):
+            refusal = f"pytest exited {status}"
+        # A Python file testmon gives blocks for is held by those, not by its content.
+        traced = [
+            e for e in consumption.consumed
+            if not (e["kind"] == "read" and e["path"] in measured - whole)
+        ]
+        answers: Reply = {}
+        for test in tests:
+            answer = run.outcome(test)
+            if answer["outcome"] != "not_run":
+                if refusal or run.failures:
+                    answer["not_shared"] = " ".join((refusal or "the file did not collect").split())
+                else:
+                    answer["consumed"] = traced + used[test]
+            answers[test] = answer
+        return {"tests": answers, "unasked": [t for t in run.collected if t not in run.asked]}
 
     def _forked(self, work: Callable[[], Reply]) -> Reply:
         """One child does one piece of work and exits, so no question sees another's imports."""
@@ -157,6 +189,10 @@ def test_files(root: Path) -> list[str]:
     return sorted(files)
 
 
+def _entries(path: str, checksums: list[int]) -> list[dict[str, str]]:
+    return [{"kind": "block", "name": f"{path}#{c}"} for c in sorted(set(checksums))]
+
+
 def _question(file: str) -> Reply:
     return {
         "ref": file,
@@ -185,8 +221,12 @@ def serve(requests: BinaryIO, out: BinaryIO, options: list[str]) -> None:
             raise ValueError("no hello")
         elif kind == "goals":
             reply = prover.goals()
-        elif kind == "ask":
-            reply = prover.ask(request["id"], request["question"])
+        elif kind == "ask_piece":
+            reply = prover.ask_piece(request["piece"], request["asks"])
+        elif kind == "collect":
+            reply = prover.collect(request["file"])
+        elif kind == "blocks":
+            reply = prover.blocks(request["files"])
         elif kind == "bind":
             held = binds.value(request["slot"])
             encoded = None if held is None else base64.b64encode(held).decode()
