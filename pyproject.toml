@@ -1,7 +1,7 @@
 [project]
 name = "testtorrent"
 version = "0.1.0"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = ["httpx>=0.28", "httpx-sse>=0.4", "attrs>=24", "python-dateutil>=2.9", "pytest>=8"]
 
 [project.entry-points.pytest11]

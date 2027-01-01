@@ -2,12 +2,12 @@
 
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import Literal, Protocol, Union
 
-type JSON = None | bool | int | float | str | Sequence[JSON] | Mapping[str, JSON]
-type Outcome = Literal["pass", "fail"]
-type State = Literal["discover", "blocked", "runnable", "satisfied", "failed"]
-type Disposition = Literal["start", "already answered", "rediscover"]
+JSON = Union[None, bool, int, float, str, Sequence["JSON"], Mapping[str, "JSON"]]
+Outcome = Literal["pass", "fail"]
+State = Literal["discover", "blocked", "runnable", "satisfied", "failed"]
+Disposition = Literal["start", "already answered", "rediscover"]
 
 
 @dataclass(frozen=True)
@@ -135,7 +135,7 @@ class Receipt:
     not_shared: Mapping[str, int]
 
 
-type Land = Callable[[Answer, Started], None]
+Land = Callable[[Answer, Started], None]
 
 
 class Server(Protocol):

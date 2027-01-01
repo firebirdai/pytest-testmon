@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from testtorrent.monitor import Monitor, Seen
+from testtorrent.monitor import PRECISE, Monitor, Seen
 from testtorrent.outside import ALWAYS_BOUND, MODULE, split_python
 from testtorrent.packages import package_slots, site_directories
 from testtorrent.trace import Tracer, alive, unavailable
@@ -84,6 +84,9 @@ class _Watch:
                 return Consumption(not_shared=_ALIVE)
             if seen is None:
                 return Consumption(not_shared="no function monitoring")
+            if not PRECISE:
+                if seen.interfered or trace.read_text(errors="replace").count("CLONE_THREAD") > seen.threads:
+                    return Consumption(not_shared="environment reads of a thread unseen")
             bound = "\n".join(_bound())
             read = json.loads(self.consumed(str(self.root), str(trace), bound))
         finally:

@@ -4,7 +4,7 @@ import json
 import subprocess
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, TypeVar
 from uuid import UUID, uuid4
 
 import httpx
@@ -53,7 +53,10 @@ def connect(url: str, key: str) -> AuthenticatedClient:
     )
 
 
-def accepted[R](call: Callable[[], Response[R | CollaborationProblem]]) -> R:
+R = TypeVar("R")
+
+
+def accepted(call: Callable[[], Response[R | CollaborationProblem]]) -> R:
     """The reply, or `Refused`; every call is safe to send again, so a closed connection is retried once."""
     try:
         response = call()

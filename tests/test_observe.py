@@ -16,12 +16,13 @@ from pathlib import Path
 
 import pytest
 
+from testtorrent.monitor import PRECISE
 from testtorrent.observe import Observer
 from testtorrent.outside import ALWAYS_BOUND
 from testtorrent.packages import site_directories
 from testtorrent.types import Consumption
 
-type Watched = Callable[..., Consumption]
+Watched = Callable[..., Consumption]
 
 _NOTHING = Consumption()
 
@@ -141,7 +142,10 @@ def test_the_interpreter_s_monitoring_says_which_functions_ran_and_which_environ
         os.getenv("SAMPLE_NAME")
 
     slots = _slots(watched(body))
-    assert "python-function:sample_module.py:ran" in slots
+    if PRECISE:
+        assert "python-function:sample_module.py:ran" in slots
+    else:
+        assert "file:sample_module.py" in slots
     assert "python-function:sample_module.py:idle" not in slots
     assert "env:SAMPLE_NAME" in slots
 
@@ -165,6 +169,10 @@ def test_one_function_and_the_module_without_function_bodies_are_consumed_precis
 ) -> None:
     """One function and the module without function bodies are consumed precisely from Python 3.12; below it the whole file is."""
     slots = _slots(watched(_import_and_run))
+    if not PRECISE:
+        assert slots["file:sample_module.py"]
+        assert not [s for s in slots if s.startswith("python-function:")]
+        return
     assert "python-function:sample_module.py:ran" in slots
     assert "python-function:sample_module.py:<module>" in slots
     # Without its content a part travels as absent and never holds.
@@ -458,3 +466,44 @@ def test_looking_into_the_client_s_own_install_directory_does_not_stop_sharing(t
     trace = tmp_path / "trace"
     trace.write_text(f'7 newfstatat(AT_FDCWD<{tmp_path}>, "{installed}", {{st_mode=S_IFDIR|0755}}, 0) = 0\n')
     assert "not_shared" not in native.consumed(str(tmp_path / "root"), str(trace), "\n".join(observe._bound()))
+
+
+# §5 row: one function; below 3.12 the whole file
+@pytest.mark.parametrize("edited", ["ran", "idle"])
+def test_an_edit_to_one_function_asks_those_who_ran_it_and_below_python_3_12_all_who_consumed_the_file(
+    watched: Watched, root: Path, edited: str
+) -> None:
+    """A changed function never leaves an answer that ran it holding."""
+    before = _slots(watched(_import_and_run))
+    old = "return 1" if edited == "ran" else "return 2"
+    (root / "sample_module.py").write_text(_MODULE.replace(old, "return 3"))
+    after = _slots(watched(_import_and_run))
+    holds = all(after.get(slot) == digest for slot, digest in before.items() if "sample_module" in slot)
+    assert holds == (PRECISE and edited == "idle")
+
+
+# §5 environment
+def test_an_environment_name_read_by_a_thread_is_consumed_or_the_answer_is_not_shared(watched: Watched) -> None:
+    """A thread's reads of the environment are observed too."""
+
+    def body() -> None:
+        thread = threading.Thread(target=os.environ.get, args=("SAMPLE_NAME",))
+        thread.start()
+        thread.join()
+
+    assert "env:SAMPLE_NAME" in _slots(watched(body))
+
+
+# §5 one rule
+def test_a_replaced_profiler_below_python_3_12_means_the_answer_is_not_shared(watched: Watched) -> None:
+    """A test that takes the profiler away hides its environment reads."""
+
+    def body() -> None:
+        sys.setprofile(None)
+        os.environ.get("SAMPLE_NAME")
+
+    ran = watched(body)
+    if PRECISE:
+        assert "env:SAMPLE_NAME" in _slots(ran)
+    else:
+        assert ran.not_shared

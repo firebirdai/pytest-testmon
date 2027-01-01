@@ -28,7 +28,7 @@ ALWAYS_BOUND = (
 # A module without its function bodies is a part of its file like a function, under CPython's name for it.
 MODULE = "python-function:<module>"
 
-type Holding = Callable[[str], Path | None]
+Holding = Callable[[str], Path | None]
 
 
 class Outside:

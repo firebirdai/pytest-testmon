@@ -15,7 +15,7 @@ from testtorrent.types import Fact, Opened
 from testtorrent.wire import AuthenticatedClient
 from testtorrent.wire.run import Runs
 
-type Step = Callable[[], tuple[Opened, int]]
+Step = Callable[[], tuple[Opened, int]]
 
 
 @pytest.fixture

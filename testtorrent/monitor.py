@@ -1,11 +1,12 @@
-"""The interpreter's monitoring: functions that ran and names asked for. It only watches."""
+"""Names asked for and, from 3.12, functions that ran. It only watches."""
 
 import os
 import sys
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import CodeType
+from types import CodeType, FrameType
 
 _ENVIRON = type(os.environ)
 _ASK = _ENVIRON.__getitem__.__code__
@@ -13,6 +14,9 @@ _LIST = (_ENVIRON.__iter__.__code__, _ENVIRON.__len__.__code__)
 # pytest sets this one itself for each test.
 _OWN = {"PYTEST_CURRENT_TEST"}
 _TOOLS = (3, 4)
+# Below 3.12 there is no sys.monitoring: no function is named, so a file is consumed whole.
+PRECISE = sys.version_info >= (3, 12)
+_THREAD = threading.Thread._bootstrap_inner.__code__
 # Frames whose read of a source file is an import, not a read of its text.
 _IMPORTERS = ("importlib._bootstrap_external>", "_pytest/assertion/rewrite.py")
 
@@ -27,6 +31,9 @@ class Seen:
     listed: set[str] = field(default_factory=set)
     environment: set[str] = field(default_factory=set)
     whole_environment: bool = False
+    # Below 3.12: threads this watch saw start, and whether someone else took the profiler.
+    threads: int = 0
+    interfered: bool = False
 
 
 class Monitor:
@@ -43,37 +50,61 @@ class Monitor:
 
     @staticmethod
     def start(root: Path, sites: Sequence[str]) -> "Monitor | None":
-        monitoring = sys.monitoring
-        tool = next((t for t in _TOOLS if monitoring.get_tool(t) is None), None)
-        if tool is None:
+        """None when someone else holds what this would need."""
+        if PRECISE:
+            tool = next((t for t in _TOOLS if sys.monitoring.get_tool(t) is None), None)
+            if tool is None:
+                return None
+        elif sys.getprofile() or threading.getprofile():
             return None
+        else:
+            tool = 0
         if not Monitor.hooked:
             sys.addaudithook(_audit)
             Monitor.hooked = True
         monitor = Monitor(tool, root, sites)
-        monitoring.use_tool_id(tool, "testtorrent")
-        monitoring.register_callback(tool, monitoring.events.PY_START, monitor._started)
-        monitoring.set_events(tool, monitoring.events.PY_START)
-        monitoring.restart_events()
+        if PRECISE:
+            monitoring = sys.monitoring
+            monitoring.use_tool_id(tool, "testtorrent")
+            monitoring.register_callback(tool, monitoring.events.PY_START, monitor._started)
+            monitoring.set_events(tool, monitoring.events.PY_START)
+            monitoring.restart_events()
+        else:
+            # Filling an empty slot, emptied again by `stop`.
+            threading.setprofile(monitor._profiled)
+            sys.setprofile(monitor._profiled)
         Monitor.active = monitor
         return monitor
 
     def stop(self) -> Seen:
         Monitor.active = None
-        monitoring = sys.monitoring
-        monitoring.set_events(self.tool, 0)
-        monitoring.register_callback(self.tool, monitoring.events.PY_START, None)
-        monitoring.free_tool_id(self.tool)
+        if PRECISE:
+            monitoring = sys.monitoring
+            monitoring.set_events(self.tool, 0)
+            monitoring.register_callback(self.tool, monitoring.events.PY_START, None)
+            monitoring.free_tool_id(self.tool)
+        else:
+            if sys.getprofile() != self._profiled or threading.getprofile() != self._profiled:
+                self.seen.interfered = True
+            sys.setprofile(None)
+            threading.setprofile(None)
         return self.seen
 
-    def _started(self, code: CodeType, offset: int) -> object:
-        if code is _ASK:
-            key = sys._getframe(1).f_locals.get("key")
-            if isinstance(key, str | bytes) and os.fsdecode(key) not in _OWN:
-                self.seen.environment.add(os.fsdecode(key))
-            return None
+    def _profiled(self, frame: FrameType, event: str, argument: object) -> None:
+        if event == "call" and (frame.f_code is _ASK or frame.f_code in _LIST):
+            self._environment(frame.f_code, frame)
+
+    def _environment(self, code: CodeType, frame: FrameType) -> None:
         if code in _LIST:
             self.seen.whole_environment = True
+            return
+        key = frame.f_locals.get("key")
+        if isinstance(key, str | bytes) and os.fsdecode(key) not in _OWN:
+            self.seen.environment.add(os.fsdecode(key))
+
+    def _started(self, code: CodeType, offset: int) -> object:
+        if code is _ASK or code in _LIST:
+            self._environment(code, sys._getframe(1))
             return None
         file = code.co_filename
         if file.startswith(self.prefix) and not file.startswith(self.sites):
@@ -87,6 +118,12 @@ class Monitor:
 
 def _audit(event: str, arguments: tuple[object, ...]) -> None:
     monitor = Monitor.active
+    if monitor is not None and event == "sys.setprofile" and not PRECISE:
+        # A new thread taking this watch's profiler is counted; any other change hides reads.
+        if sys._getframe(1).f_code is _THREAD and threading.getprofile() == monitor._profiled:
+            monitor.seen.threads += 1
+        else:
+            monitor.seen.interfered = True
     if monitor is None or event not in ("open", "os.listdir", "os.scandir"):
         return
     path = arguments[0] if arguments else None

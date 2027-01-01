@@ -9,14 +9,17 @@ import pickle
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import BinaryIO
+from typing import BinaryIO, Generic, TypeVar
 
 from testtorrent.observe import Observing
 from testtorrent.questions import Names, OfTest, discovery, for_test, goals
 from testtorrent.sides import HoldingSide, PytestSide, Ran
 from testtorrent.types import Answer, Consumption, Land, Outcome, Started
 
-type Announce = Callable[[Sequence[str]], list[Started]]
+Announce = Callable[[Sequence[str]], list[Started]]
+
+
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -37,7 +40,7 @@ class _Done:
     code: int
 
 
-type _Message = Answer | _Shown | _Done
+_Message = Answer | _Shown | _Done
 
 
 @dataclass(frozen=True)
@@ -285,7 +288,7 @@ def _send(out: BinaryIO, message: object) -> None:
     out.flush()
 
 
-class _Stream[T]:
+class _Stream(Generic[T]):
     """What the other end sent, until it closes the pipe."""
 
     def __init__(self, messages: BinaryIO) -> None:

@@ -14,7 +14,7 @@ from testtorrent.wire import AuthenticatedClient
 from testtorrent.wire.api.collaboration import contribute_observations
 from testtorrent.wire.models import ObservationBatch, ObservationBatchItemsItem
 
-type Announce = Callable[[Sequence[str]], list[Started]]
+Announce = Callable[[Sequence[str]], list[Started]]
 
 FAN = 256
 TYPES = {"file": "file", "listing": "directory", "env": "environment", "package": "package"}

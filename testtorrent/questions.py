@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from testtorrent.types import JSON, Fact, Question
 
 # `testtorrent._native.name`.
-type Names = Callable[[str], str]
+Names = Callable[[str], str]
 
 
 @dataclass(frozen=True)
