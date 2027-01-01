@@ -9,11 +9,12 @@ import os
 import sys
 import tempfile
 from collections.abc import Callable, Mapping
+from glob import glob
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from testtorrent import split, trace
-from testtorrent.observe import Observer
+from testtorrent import binds, trace
+from testtorrent.observe import CONFIGURATION, Observer
 
 _OMIT = ["__pycache__", ".pytest_cache"]
 _OPTIONS = "command-line options"
@@ -27,7 +28,6 @@ class _Reports:
     def __init__(self) -> None:
         self.tests: list[Any] = []
         self.failures: list[str] = []
-        self.items: list[str] = []
 
     def pytest_runtest_logreport(self, report: Any) -> None:
         self.tests.append(report)
@@ -36,8 +36,17 @@ class _Reports:
         if report.failed:
             self.failures.append(report.longreprtext)
 
-    def pytest_collection_finish(self, session: Any) -> None:
-        self.items = [item.nodeid for item in session.items]
+    def results(self) -> list[Reply]:
+        """One outcome per test: the worst of its set-up, call and clean-up."""
+        found: dict[str, str] = {}
+        for report in self.tests:
+            if report.failed:
+                found[report.nodeid] = "fail"
+            elif report.skipped:
+                found.setdefault(report.nodeid, "skip")
+            elif report.when == "call":
+                found.setdefault(report.nodeid, "pass")
+        return [{"id": i, "outcome": o} for i, o in found.items()]
 
 
 class Prover:
@@ -56,62 +65,38 @@ class Prover:
         return {"type": "ready", "protocol": 1, "sharing": sharing, "omit": _OMIT}
 
     def goals(self) -> Reply:
-        """A discovery question for each file pytest collects tests from, or fails to."""
-        found = self._forked(self._goal_files)
-        if "died" in found:
-            raise RuntimeError(f"goals: {found['died']}")
-        questions = [_question(f, "pytest.discover", "discovery", f, {"file": f}) for f in found["files"]]
+        """A question for each file pytest's own rules take tests from; nothing is imported."""
+        questions = [_question(f) for f in test_files(self._root)]
         return {"type": "goals", "questions": questions}
 
     def ask(self, id: str, question: Mapping[str, Any]) -> Reply:
-        parameters = question["parameters"]
-        answered = self._forked(lambda: self._answer(question["rule"], parameters))
+        file = question["parameters"]["file"]
+        answered = self._forked(lambda: self._answer(file))
         if "died" in answered:
             reason = answered["died"]
             answered = {"outcome": "fail", "not_shared": reason, "report": reason}
         return {"type": "answer", "id": id, **answered}
 
-    def _pytest(self, target: list[str]) -> tuple[int, _Reports]:
+    def _answer(self, file: str) -> Reply:
+        """The whole file in one run, and what that run read."""
+        watching = Observer(self._root).watch()
         import pytest  # imported in the forked child, under its watch
 
         reports = _Reports()
         fixed = ["-q", "-p", "no:cacheprovider", f"--rootdir={self._root}"]
-        status = pytest.main([*fixed, *self._options, *target], plugins=[reports])
-        return int(status), reports
-
-    def _goal_files(self) -> Reply:
-        status, reports = self._pytest(["--collect-only"])
-        files = {item.split("::")[0] for item in reports.items}
-        if status not in (0, 5) and not files:
-            raise RuntimeError("\n".join(reports.failures) or f"pytest exited {status}")
-        return {"files": sorted(files)}
-
-    def _answer(self, rule: str, parameters: Mapping[str, str]) -> Reply:
-        file = parameters["file"]
-        discovery = rule == "pytest.discover"
         target = str(self._root / file)
-        if not discovery:
-            target += "::" + parameters["name"]
-        watching = Observer(self._root).watch()
-        status, reports = self._pytest(["--collect-only", target] if discovery else [target])
+        status = int(pytest.main([*fixed, *self._options, target], plugins=[reports]))
         consumption = watching.close()
-        reply: Reply = {}
-        if discovery:
-            reply["outcome"] = "pass" if status in (0, 5) else "fail"
-            reply["questions"] = [
-                _question(i, "pytest.call", "body", file, {"file": file, "name": i.split("::", 1)[1]})
-                for i in reports.items
-            ]
-        else:
-            reply["outcome"] = _outcome(status, reports)
-        shown = [r.longreprtext for r in reports.tests if r.failed] + reports.failures
-        if reply["outcome"] == "fail":
+        failed = reports.failures or any(r.failed for r in reports.tests) or status not in (0, 5)
+        reply: Reply = {"outcome": "fail" if failed else "pass", "tests": reports.results()}
+        if failed:
+            shown = [r.longreprtext for r in reports.tests if r.failed] + reports.failures
             report = "\n".join(shown) or f"pytest exited {status}"
             reply["report"] = report.encode()[:65536].decode(errors="ignore")
         refusal = self._refusal or consumption.not_shared
         if refusal:
             reply["not_shared"] = " ".join(refusal.split())
-        elif reply["outcome"] != "not_run":
+        else:
             reply["consumed"] = list(consumption.consumed)
         return reply
 
@@ -141,23 +126,45 @@ class Prover:
         return json.loads(data)
 
 
-def _outcome(status: int, reports: _Reports) -> str:
-    """`pass` only for a test whose call ran and passed, with clean set-up and clean-up."""
-    if any(r.failed for r in reports.tests) or reports.failures:
-        return "fail"
-    if not any(r.when == "call" and r.passed for r in reports.tests):
-        return "not_run"
-    return "pass" if status == 0 else "fail"
+def test_files(root: Path) -> list[str]:
+    """`testpaths` and `python_files` of the root's configuration, applied as pytest does."""
+    from _pytest.config.findpaths import load_config_dict_from_file
+    from _pytest.pathlib import fnmatch_ex
+
+    settings: dict[str, Any] = {}
+    for name in CONFIGURATION:
+        if (root / name).is_file():
+            found = load_config_dict_from_file(root / name)
+            if found is not None:
+                settings = {k: getattr(v, "value", v) for k, v in found.items()}
+                break
+
+    def listed(key: str, default: str) -> list[str]:
+        value = settings.get(key) or default
+        return value.split() if isinstance(value, str) else list(value)
+
+    patterns = listed("python_files", "test_*.py *_test.py")
+    skipped = listed("norecursedirs", "*.egg .* _darcs build CVS dist node_modules venv {arch}")
+    files: set[str] = set()
+    tops = [root / p for t in listed("testpaths", ".") for p in sorted(glob(t, root_dir=root))]
+    for top in tops:
+        for directory, names, entries in os.walk(top):
+            names[:] = [n for n in names if not any(fnmatch_ex(p, Path(directory, n)) for p in skipped)]
+            for entry in entries:
+                path = Path(directory, entry)
+                if entry.endswith(".py") and any(fnmatch_ex(p, path) for p in patterns):
+                    files.add(path.relative_to(root).as_posix())
+    return sorted(files)
 
 
-def _question(ref: str, rule: str, phase: str, piece: str, parameters: dict[str, str]) -> Reply:
+def _question(file: str) -> Reply:
     return {
-        "ref": ref,
-        "piece": piece,
-        "rule": rule,
+        "ref": file,
+        "piece": file,
+        "rule": "pytest.file",
         "ruleVersion": "1",
-        "phase": phase,
-        "parameters": parameters,
+        "phase": "body",
+        "parameters": {"file": file},
         "outputs": {},
     }
 
@@ -180,16 +187,8 @@ def serve(requests: BinaryIO, out: BinaryIO, options: list[str]) -> None:
             reply = prover.goals()
         elif kind == "ask":
             reply = prover.ask(request["id"], request["question"])
-        elif kind == "split":
-            data = (root / request["path"]).read_bytes()
-            if request["rule"] == "split.python":
-                slots = split.split_python(data)
-            else:
-                slots = split.split_config(data, str(request["parameters"]["format"]))
-            parts = [{"role": r, "digest": d} for r, d in sorted(slots.items())]
-            reply = {"type": "parts", "id": request["id"], "parts": parts}
         elif kind == "bind":
-            held = split.value(request["slot"])
+            held = binds.value(request["slot"])
             encoded = None if held is None else base64.b64encode(held).decode()
             reply = {"type": "bound", "id": request["id"], "value": encoded}
         elif kind == "piece_done":

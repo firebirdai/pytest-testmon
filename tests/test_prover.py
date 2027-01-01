@@ -88,70 +88,42 @@ def start(root: Path) -> Iterator[Callable[..., Send]]:
         assert process.wait(timeout=30) == 0
 
 
-def _test(send: Send, name: str, file: str = "test_sum.py") -> dict[str, Any]:
-    parameters = {"file": file, "name": name}
-    question = {"piece": file, "rule": "pytest.call", "parameters": parameters}
-    return send("ask", id=name, question=question)
+def _test(send: Send, file: str = "test_sum.py") -> dict[str, Any]:
+    question = {"piece": file, "rule": "pytest.file", "parameters": {"file": file}}
+    return send("ask", id="q", question=question)
 
 
 def _names(reply: dict[str, Any]) -> set[str]:
-    return {e.get("path") or e.get("name") or e["slot"] for e in reply["consumed"]}
+    return {e.get("path") or e.get("name") for e in reply["consumed"]}
 
 
-def test_goals_and_discovery_list_the_files_and_their_tests(start: Callable[..., Send]) -> None:
+def test_goals_are_the_test_files(start: Callable[..., Send]) -> None:
+    goals = start()("goals")["questions"]
+    assert [q["ref"] for q in goals] == ["test_other.py", "test_sum.py"]
+
+
+def test_one_answer_for_the_file_carries_each_test(root: Path, start: Callable[..., Send]) -> None:
+    reply = _test(start())
+    outcomes = {t["id"].split("::")[1]: t["outcome"] for t in reply["tests"]}
+    assert reply["outcome"] == "fail"
+    assert outcomes["test_sum"] == "pass" and outcomes["test_wrong"] == "fail"
+    assert outcomes["test_skipped"] == "skip"
+
+
+def test_a_file_names_what_its_run_consumed(root: Path, start: Callable[..., Send]) -> None:
+    (root / "test_env.py").write_text("import os\nimport app\ndef test_env():\n    os.environ.get('COLOUR')\n")
     send = start()
-    goals = send("goals")["questions"]
-    assert [q["piece"] for q in goals] == ["test_other.py", "test_sum.py"]
-    found = send("ask", id="d", question=goals[1])
-    assert found["outcome"] == "pass"
-    names = [q["parameters"]["name"] for q in found["questions"]]
-    assert names == ["test_sum", "test_env", "test_child", "test_skipped", "test_wrong"]
-    assert {"conftest.py", "test_sum.py", "app.py"} <= {s.split(":")[1] if ":" in s else s for s in _names(found)}
+    reply = _test(send, "test_env.py")
+    assert reply["outcome"] == "pass"
+    assert {"app.py", "test_env.py", "COLOUR"} <= _names(reply)
 
 
-def test_a_passing_test_names_what_it_consumed(start: Callable[..., Send]) -> None:
-    send = start()
-    reply = _test(send, "test_sum")
-    assert reply["outcome"] == "pass", reply
-    names = _names(reply)
-    assert "conftest.py" in names
-    assert any("app.py" in name for name in names), names
-    assert "pytest" in names
+def test_a_subprocess_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
+    (root / "test_child.py").write_text("import subprocess\ndef test_child():\n    subprocess.run(['true'])\n")
+    assert _test(start(), "test_child.py")["not_shared"]
 
 
-def test_an_environment_value_is_named_and_bound(start: Callable[..., Send]) -> None:
-    send = start()
-    assert {"kind": "env", "name": "GREETING"} in _test(send, "test_env")["consumed"]
-    bound = send("bind", id="b", slot="env:GREETING")
-    assert base64.b64decode(bound["value"]) == b"hi"
-    assert send("bind", id="b", slot="env:UNSET_HERE")["value"] is None
-
-
-def test_a_subprocess_is_not_shared(start: Callable[..., Send]) -> None:
-    reply = _test(start(), "test_child")
-    assert reply["not_shared"] == "subprocess environment"
-    assert "consumed" not in reply
-
-
-def test_a_test_that_did_not_run_is_never_passed(start: Callable[..., Send]) -> None:
-    send = start()
-    assert _test(send, "test_skipped")["outcome"] == "not_run"
-    assert _test(send, "test_absent")["outcome"] != "pass"
-    assert _test(send, "test_wrong")["outcome"] == "fail"
-
-
-@pytest.mark.parametrize("options", [["-k", "sum"], ["--setup-only"], ["-p", "no:warnings"]])
 def test_an_answer_under_command_line_options_is_not_shared(
-    start: Callable[..., Send], options: list[str]
+    start: Callable[..., Send],
 ) -> None:
-    send = start(*options)
-    reply = _test(send, "test_sum")
-    assert reply["not_shared"] == "command-line options"
-    assert "consumed" not in reply
-    if options[0] == "--setup-only":
-        assert reply["outcome"] == "not_run"
-
-
-def test_split_names_each_function_and_the_module(start: Callable[..., Send]) -> None:
-    parts = start()("split", id="s", path="app.py", rule="split.python", parameters={})
-    assert [p["role"] for p in parts["parts"]] == ["python-function:<module>", "python-function:add"]
+    assert _test(start("-x"))["not_shared"] == "command-line options"

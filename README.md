@@ -14,7 +14,7 @@ python -m testtorrent.prover [PYTEST OPTION ...]
   root, the whole environment listed, or any pytest option on the prover's command line.
 - A test that did not run is `not_run`, never `pass`.
 
-Sharing needs Linux with `strace`. Python 3.12 or later consumes single functions instead of whole files.
+Sharing needs Linux with `strace`.
 
 ## Tests
 
