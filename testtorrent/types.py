@@ -12,3 +12,5 @@ class Consumption:
     not_shared: str | None = None
     # Files some read of which was not the importer's or a tool's: their content is consumed.
     data: frozenset[str] = frozenset()
+    # When the watch began, by the clock that stamps files.
+    started: int = 0

@@ -1,6 +1,6 @@
 """The prover process: one JSON request per line on stdin, one JSON reply per line on stdout.
 
-usage: python -m testtorrent.prover [PYTEST OPTION ...]
+usage: python -m testtorrent.prover [--environment VALUE] [PYTEST OPTION ...]
 """
 
 import base64
@@ -9,7 +9,6 @@ import os
 import sys
 import tempfile
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from glob import glob
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -18,7 +17,7 @@ from testtorrent import binds, trace
 from testtorrent.observe import CONFIGURATION, Observer
 
 _OMIT = ["__pycache__", ".pytest_cache", ".git"]
-_OPTIONS = "command-line options"
+_NO_ENVIRONMENT = f"no environment value: give --environment or {binds.ENVIRONMENT}"
 
 Reply = dict[str, Any]
 
@@ -26,37 +25,29 @@ Reply = dict[str, Any]
 def _warm() -> None:
     """Load the prover's own tools once: every question's process starts with them, and their versions are
     in every answer. Nothing of the project is imported."""
-    from testtorrent import blocks, packages, run  # noqa: F401 (imported for the children)
-
-    packages.owners()
-
-
-@dataclass
-class _Ran:
-    """Holds one watched run: its plugin, its exit and each asked test's consumed entries."""
-
-    run: Any
-    status: int
-    refusal: str | None
-    consumed: dict[str, list[dict[str, str]]]
+    from testtorrent import blocks, run  # noqa: F401 (imported for the children)
 
 
 class Prover:
-    """Holds the root, the pytest options and why nothing can be shared."""
+    """Holds the root, the pytest options, the environment's value and why nothing can be shared."""
 
     def __init__(self, root: Path, options: list[str]) -> None:
         self._root = root.resolve()
-        self._options = options
-        self._unavailable = trace.unavailable()
-        # No kind of consumed entry names an option, so an answer under one is not shared.
-        flagged = options or sys.flags.optimize or sys.warnoptions
-        self._refusal = self._unavailable or (_OPTIONS if flagged else None)
+        self._options = list(options)
+        supplied = os.environ.get(binds.ENVIRONMENT, "")
+        if self._options[:1] == ["--environment"]:
+            supplied, self._options = "".join(self._options[1:2]), self._options[2:]
+        self._environment = binds.environment(supplied, self._options)
+        self._refusal = trace.unavailable() or (None if supplied else _NO_ENVIRONMENT)
         _warm()
 
     def ready(self) -> Reply:
-        sharing = self._unavailable or True
+        sharing = self._refusal or True
         always = list(binds.ALWAYS_BOUND)
         return {"type": "ready", "protocol": binds.PROTOCOL, "sharing": sharing, "omit": _OMIT, "always": always}
+
+    def bind(self, slot: str) -> bytes | None:
+        return binds.value(slot, self._environment)
 
     def goals(self) -> Reply:
         """The files pytest's own rules take tests from; nothing is imported."""
@@ -70,6 +61,12 @@ class Prover:
         if died:
             lost = {"outcome": "fail", "not_shared": died, "report": died}
             answered = {"tests": {t: lost for t in tests}, "unasked": []}
+        else:
+            ran = answered["ran"]
+            used, refusal = self._consumed(ran, [t for t in tests if answered["tests"][t]["outcome"] != "not_run"])
+            for test, consumed in used.items():
+                found = {"not_shared": refusal} if refusal else {"consumed": consumed}
+                answered["tests"][test].update(found)
         answers = [{"id": a["id"], **answered["tests"][a["test"]]} for a in asks]
         return {"type": "answers", "piece": piece, "answers": answers, "unasked": answered["unasked"]}
 
@@ -78,7 +75,45 @@ class Prover:
         found = self._forked(lambda: self._watched(file))
         if "died" in found:
             found = {"tests": [], "error": found["died"]}
+        ran = found.pop("ran", None)
+        if ran:
+            used, refusal = self._consumed(ran, [""])
+            found.update({"not_shared": refusal} if refusal else {"consumed": used[""]})
         return {"type": "collected", "file": file, **found}
+
+    def _consumed(self, ran: Reply, tests: list[str]) -> tuple[dict[str, list[dict[str, str]]], str | None]:
+        """Each test's consumed entries, or why the run is not shared. Here and not in the run's
+        process, so that a file is cut once, whatever the number of pieces that executed it."""
+        from testtorrent.blocks import executed
+
+        empty: dict[str, list[dict[str, str]]] = {test: [] for test in tests}
+        if ran["refusal"]:
+            return empty, ran["refusal"]
+        lines, shared = ran["lines"], ran["shared"]
+        measured = set(shared).union(*(set(files) for files in lines.values()))
+        used: dict[str, list[dict[str, str]]] = {}
+        whole: set[str] = set()
+        # Most files a test names were run only at import: one fingerprint each, whatever the tests.
+        at_import = {path: executed(self._root / path, set(run)) for path, run in shared.items()}
+        for test in tests:
+            files = lines.get(test, {})
+            used[test] = []
+            for path in sorted({*files, *shared}):
+                own = files.get(path)
+                sums = executed(self._root / path, {*own, *shared.get(path, ())}) if own else at_import[path]
+                if sums is None:
+                    whole.add(path)
+                else:
+                    used[test] += _entries(path, sums)
+        # Cut after the run: the files must still be as the run read them.
+        if any(_changed(self._root / path, ran["started"]) for path in measured):
+            return empty, "a file changed while the question ran"
+        # A Python file testmon gives blocks for is held by those, unless something also read it as data.
+        traced = [
+            e for e in ran["consumed"]
+            if not (e["kind"] == "read" and e["path"] in measured - whole - set(ran["data"]))
+        ]
+        return {test: traced + entries for test, entries in used.items()}, None
 
     def blocks(self, files: list[str]) -> Reply:
         found = self._forked(lambda: self._blocks(files))
@@ -110,70 +145,47 @@ class Prover:
                 found[file] = _entries(file, sums)
         return {"files": found}
 
-    def _run(self, file: str, asked: set[str] | None, *extra: str) -> "_Ran":
-        """One pytest run of a file under the watch, and what it consumed or why that is not shared."""
+    def _run(self, file: str, asked: set[str] | None, *extra: str) -> tuple[Any, int, Reply]:
+        """One pytest run of a file under the watch: its plugin, its exit and what it ran and read."""
         watching = Observer(self._root).watch()
-        from testtorrent.blocks import Tracking, executed  # under the watch, as pytest is
+        from testtorrent.blocks import Tracking  # under the watch, as pytest is
         from testtorrent.run import Run
 
         tracking = Tracking(self._root)
         run = Run(tracking, asked)
         status = self._pytest(file, run, *extra)
         lines, shared = tracking.finish()
-        measured = set(shared).union(*(set(files) for files in lines.values()))
-        # Whether the run is shared is decided first: a file is cut only for an answer that is.
         consumption = watching.close()
+        # Whether the run is shared is decided first: a file is cut only for an answer that is.
         refusal = self._refusal or consumption.not_shared
-        if not refusal and (tracking.lost or file not in measured):
+        if not refusal and (tracking.lost or file not in set(shared).union(*lines.values())):
             refusal = "coverage did not measure the whole run"
         if not refusal and status not in (0, 1, 5):
             refusal = f"pytest exited {status}"
         if not refusal and run.failures:
             refusal = "the file did not collect"
         if refusal:
-            return _Ran(run, status, " ".join(refusal.split()), {})
-        used: dict[str, list[dict[str, str]]] = {}
-        whole: set[str] = set()
-        # Most files a test names were run only at import: one fingerprint each, whatever the tests.
-        at_import = {path: executed(self._root / path, ran) for path, ran in shared.items()}
-        for test in asked or [""]:
-            files = lines.get(test, {})
-            used[test] = []
-            for path in sorted({*files, *shared}):
-                own = files.get(path)
-                sums = executed(self._root / path, {*own, *shared.get(path, ())}) if own else at_import[path]
-                if sums is None:
-                    whole.add(path)
-                else:
-                    used[test] += _entries(path, sums)
-        # A Python file testmon gives blocks for is held by those, unless something also read it as data.
-        traced = [
-            e for e in consumption.consumed
-            if not (e["kind"] == "read" and e["path"] in measured - whole - consumption.data)
-        ]
-        return _Ran(run, status, None, {test: traced + entries for test, entries in used.items()})
+            return run, status, {"refusal": " ".join(refusal.split())}
+        return run, status, {
+            "refusal": None,
+            "lines": {test: {p: sorted(n) for p, n in files.items()} for test, files in lines.items()},
+            "shared": {path: sorted(n) for path, n in shared.items()},
+            "consumed": consumption.consumed,
+            "data": sorted(consumption.data),
+            "started": consumption.started,
+        }
 
     def _watched(self, file: str) -> Reply:
         """The tests of a file with what collecting them consumed."""
-        ran = self._run(file, None, "--collect-only")
-        if ran.run.failures or ran.status not in (0, 5):
-            return {"tests": [], "error": "\n".join(ran.run.failures) or f"pytest exited {ran.status}"}
-        if ran.refusal:
-            return {"tests": ran.run.collected, "not_shared": ran.refusal}
-        return {"tests": ran.run.collected, "consumed": ran.consumed[""]}
+        run, status, ran = self._run(file, None, "--collect-only")
+        if run.failures or status not in (0, 5):
+            return {"tests": [], "error": "\n".join(run.failures) or f"pytest exited {status}"}
+        return {"tests": run.collected, "ran": ran}
 
     def _answer(self, file: str, tests: list[str]) -> Reply:
-        ran = self._run(file, set(tests))
-        answers: Reply = {}
-        for test in tests:
-            answer = ran.run.outcome(test)
-            if answer["outcome"] != "not_run":
-                if ran.refusal:
-                    answer["not_shared"] = ran.refusal
-                else:
-                    answer["consumed"] = ran.consumed[test]
-            answers[test] = answer
-        return {"tests": answers, "unasked": [t for t in ran.run.collected if t not in tests]}
+        run, _, ran = self._run(file, set(tests))
+        answers = {test: run.outcome(test) for test in tests}
+        return {"tests": answers, "unasked": [t for t in run.collected if t not in tests], "ran": ran}
 
     def _forked(self, work: Callable[[], Reply]) -> Reply:
         """One child does one piece of work and exits, so no question sees another's imports."""
@@ -232,13 +244,19 @@ def test_files(root: Path) -> list[str]:
     return sorted(files)
 
 
+def _changed(path: Path, since: int) -> bool:
+    try:
+        return path.stat().st_ctime_ns >= since
+    except OSError:
+        return True
+
+
 def _entries(path: str, checksums: list[int]) -> list[dict[str, str]]:
     return [{"kind": "block", "name": f"{path}#{c}"} for c in sorted(set(checksums))]
 
 
 def serve(requests: BinaryIO, out: BinaryIO, options: list[str]) -> None:
     prover: Prover | None = None
-    root = Path()
     for line in requests:
         request = json.loads(line)
         kind = request["type"]
@@ -246,20 +264,19 @@ def serve(requests: BinaryIO, out: BinaryIO, options: list[str]) -> None:
             return
         try:
             if kind == "hello":
-                root = Path(request["root"])
-                prover = Prover(root, options)
+                prover = Prover(Path(request["root"]), options)
                 reply = prover.ready()
             elif prover is None:
                 raise ValueError("no hello")
             else:
-                reply = _reply(prover, root, kind, request)
+                reply = _reply(prover, kind, request)
         except Exception as error:  # the swarm counts what it asked as errored and goes on
             reply = {"type": "error", "reason": " ".join(repr(error).split())}
         out.write(json.dumps(reply).encode() + b"\n")
         out.flush()
 
 
-def _reply(prover: Prover, root: Path, kind: str, request: Mapping[str, Any]) -> Reply:
+def _reply(prover: Prover, kind: str, request: Mapping[str, Any]) -> Reply:
     match kind:
         case "goals":
             return prover.goals()
@@ -270,7 +287,7 @@ def _reply(prover: Prover, root: Path, kind: str, request: Mapping[str, Any]) ->
         case "blocks":
             return prover.blocks(request["files"])
         case "bind":
-            held = binds.value(request["slot"], root)
+            held = prover.bind(request["slot"])
             encoded = None if held is None else base64.b64encode(held).decode()
             return {"type": "bound", "id": request["id"], "value": encoded}
         case _:

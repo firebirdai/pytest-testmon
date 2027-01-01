@@ -19,12 +19,10 @@ from testmon.testmon_core import TestmonCollector
 _SHARED = "<shared>"
 
 
-# Each file is parsed once for a run, however many tests executed it: the process lives for one run.
+# One file is parsed once, however many tests and pieces executed it, until it changes.
 @lru_cache(maxsize=None)
-def _module(path: Path) -> Module | None:
+def _parsed(path: Path, stamp: tuple[int, int, int]) -> Module | None:
     """The file as testmon parses it; None when it gives no block, whatever is wrong with it."""
-    if path.suffix != ".py":
-        return None
     try:
         source = read_source_sha(str(path))[0]
         if source is None:
@@ -33,6 +31,16 @@ def _module(path: Path) -> Module | None:
         return module if module.blocks else None
     except Exception:  # testmon raises on what it cannot decode; the file is then held whole
         return None
+
+
+def _module(path: Path) -> Module | None:
+    if path.suffix != ".py":
+        return None
+    try:
+        state = path.stat()
+    except (OSError, ValueError):
+        return None
+    return _parsed(path, (state.st_mtime_ns, state.st_ctime_ns, state.st_size))
 
 
 def checksums(path: Path) -> list[int] | None:

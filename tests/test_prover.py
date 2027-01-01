@@ -66,13 +66,13 @@ def root(tmp_path: Path) -> Path:
 def start(root: Path) -> Iterator[Callable[..., Send]]:
     started: list[subprocess.Popen[str]] = []
 
-    def run(*options: str, path: str = "") -> Send:
+    def run(*options: str, path: str = "", environment: str = "image-1") -> Send:
         process = subprocess.Popen(
             [sys.executable, "-m", "testtorrent.prover", *options],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
-            env={**os.environ, "GREETING": "hi", "PYTHONPATH": f"{path}:{os.environ['PYTHONPATH']}".strip(":")},
+            env={**os.environ, "GREETING": "hi", "TESTTORRENT_ENVIRONMENT": environment, "PYTHONPATH": f"{path}:{os.environ['PYTHONPATH']}".strip(":")},
         )
         started.append(process)
 
@@ -83,7 +83,7 @@ def start(root: Path) -> Iterator[Callable[..., Send]]:
             return json.loads(process.stdout.readline())
 
         ready = send("hello", protocol=1, root=str(root))
-        assert ready["sharing"] is True, ready
+        assert ready["sharing"] is True or not environment, ready
         return send
 
     yield run
@@ -113,7 +113,7 @@ def _blocks(answer: dict[str, Any], path: str) -> set[str]:
 def test_ready_names_the_values_every_answer_consumes(root: Path, start: Callable[..., Send]) -> None:
     send = start()
     always = send("hello", protocol=1, root=str(root))["always"]
-    assert "package:cpython" in always
+    assert "env:TESTTORRENT_ENVIRONMENT" in always
     answer = _piece(send, "test_other.py")["test_other"]
     assert set(always) <= {f"{e['kind']}:{e.get('name')}" for e in answer["consumed"]}
 
@@ -235,27 +235,12 @@ def test_a_failing_test_names_what_it_consumed(start: Callable[..., Send]) -> No
     assert _blocks(_piece(start(), "test_sum.py", "test_wrong")["test_wrong"], "app.py")
 
 
-def test_a_run_names_the_values_it_consumed(root: Path, start: Callable[..., Send]) -> None:
-    (root / "test_env.py").write_text("import os\ndef test_env():\n    os.environ.get('COLOUR')\n")
-    answer = _piece(start(), "test_env.py")["test_env"]
-    assert answer["outcome"] == "pass" and "COLOUR" in _names(answer)
-
-
 def test_an_existence_check_consumes_presence_not_content(root: Path, start: Callable[..., Send]) -> None:
     (root / "data.txt").write_text("unread")
     (root / "test_there.py").write_text("import os\ndef test_there():\n    assert os.path.exists('data.txt')\n")
     answer = _piece(start(), "test_there.py")["test_there"]
     assert answer["outcome"] == "pass"
     assert [e["kind"] for e in answer["consumed"] if e.get("path") == "data.txt"] == ["exists"]
-
-
-def test_a_subprocess_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
-    (root / "test_child.py").write_text("import subprocess\ndef test_child():\n    subprocess.run(['true'])\n")
-    assert _piece(start(), "test_child.py")["test_child"]["not_shared"]
-
-
-def test_an_answer_under_command_line_options_is_not_shared(start: Callable[..., Send]) -> None:
-    assert _piece(start("-x"), "test_other.py")["test_other"]["not_shared"] == "command-line options"
 
 
 def test_blocks_answers_any_file_and_never_raises(root: Path, start: Callable[..., Send]) -> None:
@@ -349,67 +334,11 @@ def _covered(answer: dict[str, Any], kind: str, name: str) -> bool:
     return bool(answer.get("not_shared")) or (kind, name) in {(e["kind"], e.get("path") or e.get("name")) for e in answer["consumed"]}
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        "import ctypes\nassert ctypes.CDLL(None).getenv(b'GREETING')",
-        "import posix\nassert posix.environ.get(b'GREETING')",
-        "assert os.environ._data.get(b'GREETING')",
-        "assert b'GREETING=' in open('/proc/self/environ', 'rb').read()",
-    ],
-)
-def test_the_environment_read_past_the_mapping(root: Path, start: Callable[..., Send], body: str) -> None:
-    assert _covered(_answer(root, start(), body), "env", "*"), body
-
-
-def test_a_plain_test_does_not_consume_the_whole_environment(root: Path, start: Callable[..., Send]) -> None:
-    answer = _answer(root, start(), "assert os.environ['GREETING'] == 'hi'")
-    assert not _covered(answer, "env", "*") and _covered(answer, "env", "GREETING")
-
-
 def _changes(start: Callable[..., Send], slot: str, change: Callable[[], object]) -> bool:
     """Whether another prover binds another value after `change`."""
     before = _bind(start(), slot)
     change()
     return _bind(start(), slot) != before
-
-
-@pytest.mark.parametrize("probe", ["read", "exists", "listdir"])
-def test_a_file_under_a_system_directory_is_consumed(root: Path, start: Callable[..., Send], probe: str) -> None:
-    system = Path(tempfile.mkdtemp(dir="/usr/local/share"))
-    data = system / "data"
-    data.write_text("one")
-    body, target, change = {
-        "read": (f"open('{data}').read()", data, lambda: data.write_text("two")),
-        "exists": (f"assert os.path.exists('{data}')", data, data.unlink),
-        "listdir": (f"assert os.listdir('{system}')", system, lambda: (system / "more").write_text("")),
-    }[probe]
-    answer = _answer(root, start(), body)
-    slots = [n for n in _names(answer) if n.endswith(f":{target}")]
-    assert answer.get("not_shared") or len(slots) == 1, answer
-    if slots:
-        assert _changes(start, f"package:{slots[0]}", change)
-    shutil.rmtree(system)
-
-
-def test_an_optional_dependency_installed_later_changes_a_consumed_value(
-    root: Path, start: Callable[..., Send]
-) -> None:
-    body = "try:\n    import tt_optional\nexcept ImportError:\n    pass"
-    assert "installed" in _names(_answer(root, start(), body))
-    module = Path(sysconfig.get_paths()["purelib"]) / "tt_optional.py"
-    try:
-        assert _changes(start, "package:installed", lambda: module.write_text(""))
-    finally:
-        module.unlink(missing_ok=True)
-
-
-def test_the_interpreters_own_files_are_part_of_its_value(start: Callable[..., Send]) -> None:
-    module = Path(sysconfig.get_paths()["stdlib"]) / "tt_patched.py"
-    try:
-        assert _changes(start, "package:cpython", lambda: module.write_text("x = 1\n"))
-    finally:
-        module.unlink(missing_ok=True)
 
 
 def test_project_code_imported_before_the_watch_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
@@ -422,18 +351,6 @@ def test_a_data_file_in_a_cache_directory_is_not_dropped(root: Path, start: Call
     (root / "__pycache__" / "data.json").write_text("{}")
     answer = _answer(root, start(), "open('__pycache__/data.json').read()")
     assert _covered(answer, "read", "__pycache__/data.json")
-
-
-def test_native_third_party_code_consumes_the_whole_environment(root: Path, start: Callable[..., Send]) -> None:
-    built = next(Path(sysconfig.get_paths()["platstdlib"], "lib-dynload").glob("_csv.*.so"))
-    copied = Path(sysconfig.get_paths()["purelib"]) / "tt_native" / built.name
-    copied.parent.mkdir()
-    shutil.copy(built, copied)
-    try:
-        load = f"spec = u.spec_from_file_location('_csv', '{copied}')\nu.module_from_spec(spec)"
-        assert _covered(_answer(root, start(), f"import importlib.util as u\n{load}"), "env", "*")
-    finally:
-        shutil.rmtree(copied.parent)
 
 
 def test_an_internal_error_is_a_reply_and_the_prover_goes_on(start: Callable[..., Send]) -> None:
@@ -508,12 +425,6 @@ def test_a_process_cloned_out_of_the_trace_is_not_shared(root: Path, start: Call
     assert _answer(root, start(), body).get("not_shared") == "a process the trace did not follow"
 
 
-def test_the_processor_count_a_library_reads_is_consumed(root: Path, start: Callable[..., Send]) -> None:
-    answer = _answer(root, start(), "open('/sys/devices/system/cpu/possible').read()")
-    assert _covered(answer, "package", "system:/sys/devices/system/cpu/possible"), answer
-    assert not answer.get("not_shared"), answer
-
-
 def test_one_files_run_costs_at_most_twice_plain_pytest(root: Path, start: Callable[..., Send]) -> None:
     (root / "heavy").mkdir()
     (root / "heavy/__init__.py").write_text("")
@@ -569,7 +480,8 @@ def test_collect_reports_what_the_list_of_tests_consumed(root: Path, start: Call
 
 
 def test_a_collection_that_was_not_watched_through_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
-    (root / "test_child.py").write_text("import subprocess\nsubprocess.run(['true'])\ndef test_child():\n    pass\n")
+    body = "import os\nopen('data', 'w').write('1')\nos.utime('data')\nopen('data').read()\nopen('app.py', 'a').write('\\n')\nimport app\ndef test_child():\n    pass\n"
+    (root / "test_child.py").write_text(body)
     reply = start()("collect", file="test_child.py")
     assert reply["not_shared"] and "consumed" not in reply and reply["tests"], reply
 
@@ -591,10 +503,10 @@ def test_a_run_that_is_not_shared_parses_no_file(root: Path, start: Callable[...
     for module in range(100):
         (root / f"big/m{module}.py").write_text(body)
     (root / "test_big.py").write_text(
-        "import subprocess\nimport time\n" + "".join(f"import big.m{module}\n" for module in range(100))
-        + "\ndef test_child():\n    time.sleep(1)\n    subprocess.run(['true'])\n"
+        "import time\n" + "".join(f"import big.m{module}\n" for module in range(100))
+        + "\ndef test_child():\n    time.sleep(1)\n"
     )
-    send = start()
+    send = start(environment="")
     (test,) = send("collect", file="test_big.py")["tests"]
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:pytest-testmon", "test_big.py"]
     started = time.monotonic()
@@ -604,4 +516,112 @@ def test_a_run_that_is_not_shared_parses_no_file(root: Path, start: Callable[...
     reply = send("ask_piece", piece="test_big.py", asks=[{"id": test, "test": test}])
     watched = time.monotonic() - started
     assert reply["answers"][0]["not_shared"]
+    assert watched <= 2 * alone, f"{watched:.2f}s against {alone:.2f}s of plain pytest"
+
+
+def _shared(answer: dict[str, Any]) -> set[tuple[str, str]]:
+    assert not answer.get("not_shared"), answer
+    return {(e["kind"], e.get("path") or e.get("name")) for e in answer["consumed"]}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A closed port of this machine: a telemetry agent that is not there.
+        "import socket\ns = socket.socket()\nassert s.connect_ex(('127.0.0.1', 9))\ns.close()",
+        "s = __import__('socket').socket(__import__('socket').AF_INET6)\ns.bind(('::1', 0))\ns.getsockname()",
+        "assert 'GREETING' in list(os.environ) and dict(os.environ) and os.environ.copy()",
+        "assert open('/etc/hosts').read() and os.listdir('/proc/self/fd')\nos.path.exists(os.path.expanduser('~/.aws'))",
+        "import subprocess\nsubprocess.run(['true'], check=True)",
+    ],
+)
+def test_what_is_outside_the_tree_is_the_environment(root: Path, start: Callable[..., Send], body: str) -> None:
+    names = _shared(_answer(root, start(), body))
+    assert ("env", "TESTTORRENT_ENVIRONMENT") in names
+    assert not [n for _, n in names if n.startswith(("/", "..", "system:", "there:")) or n in ("127.0.0.1", "::1", "lo")]
+    assert ("env", "*") not in names
+
+
+def test_a_project_data_file_is_consumed(root: Path, start: Callable[..., Send]) -> None:
+    (root / "data.json").write_text("{}")
+    assert ("read", "data.json") in _shared(_answer(root, start(), "open('data.json').read()"))
+
+
+def test_a_path_is_taken_from_the_processs_own_directory(root: Path, start: Callable[..., Send]) -> None:
+    (root / "sub").mkdir()
+    (root / "sub/data.txt").write_text("1")
+    body = "import subprocess\nsubprocess.run('cd sub && cat data.txt', shell=True, check=True)"
+    assert ("read", "sub/data.txt") in _shared(_answer(root, start(), body))
+
+
+def test_a_program_that_imports_a_compiled_module_consumes_its_source(
+    root: Path, start: Callable[..., Send]
+) -> None:
+    (root / "lib.py").write_text(_LIB)
+    subprocess.run([sys.executable, "-c", "import lib"], cwd=root, check=True)
+    body = "import subprocess, sys\nimport lib\nsubprocess.run([sys.executable, '-c', 'import lib'], check=True)"
+    assert ("read", "lib.py") in _shared(_answer(root, start(), body))
+
+
+def test_a_file_the_test_changes_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
+    (root / "data.txt").write_text("1")
+    body = "assert open('data.txt').read()\nopen('data.txt', 'a').write('2')"
+    assert _answer(root, start(), body)["not_shared"] == "a file changed while the question ran"
+
+
+def test_without_an_environment_value_nothing_is_shared_for_one_reason(
+    root: Path, start: Callable[..., Send]
+) -> None:
+    send = start(environment="")
+    reason = send("hello", protocol=1, root=str(root))["sharing"]
+    assert "environment" in reason
+    assert {a.get("not_shared") for a in _piece(send).values() if a["outcome"] != "not_run"} == {reason}
+    assert send("collect", file="test_sum.py")["not_shared"] == reason
+
+
+def test_another_environment_value_is_another_value(root: Path, start: Callable[..., Send]) -> None:
+    slot = "env:TESTTORRENT_ENVIRONMENT"
+    first, same, other = (_bind(start(environment=v), slot) for v in ("image-1", "image-1", "image-2"))
+    assert first == same != other
+    given = start("--environment", "image-2", environment="image-1")
+    assert _bind(given, slot) == other
+    assert not _piece(given, "test_other.py")["test_other"].get("not_shared")
+
+
+def test_a_distribution_installed_later_is_another_environment(root: Path, start: Callable[..., Send]) -> None:
+    info = Path(sysconfig.get_paths()["purelib"]) / "tt_optional-1.0.dist-info"
+
+    def install() -> None:
+        info.mkdir()
+        (info / "METADATA").write_text("Name: tt-optional\nVersion: 1.0\n")
+
+    try:
+        before = _bind(start(), "env:TESTTORRENT_ENVIRONMENT")
+        install()
+        assert _bind(start(), "env:TESTTORRENT_ENVIRONMENT") != before
+    finally:
+        shutil.rmtree(info, ignore_errors=True)
+
+
+def test_a_file_executed_by_two_pieces_is_cut_once(root: Path, start: Callable[..., Send]) -> None:
+    (root / "big").mkdir()
+    body = "".join(f"def f{n}(x):\n    return [x + {n} for _ in (x, x) if x or not x]\n\n\n" for n in range(300))
+    for module in range(100):
+        (root / f"big/m{module}.py").write_text(body)
+    imports = "".join(f"import big.m{module}\n" for module in range(100))
+    source = "import time\n" + imports + "\ndef test_big():\n    time.sleep(0.5)\n"
+    for name in ("test_one.py", "test_two.py"):
+        (root / name).write_text(source)
+    send = start()
+    assert _piece(send, "test_one.py")["test_big"]["consumed"]
+    (test,) = send("collect", file="test_two.py")["tests"]
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:pytest-testmon", "test_two.py"]
+    subprocess.run(command, cwd=root, check=True, capture_output=True)
+    started = time.monotonic()
+    subprocess.run(command, cwd=root, check=True, capture_output=True)
+    alone = time.monotonic() - started
+    started = time.monotonic()
+    reply = send("ask_piece", piece="test_two.py", asks=[{"id": test, "test": test}])
+    watched = time.monotonic() - started
+    assert reply["answers"][0]["consumed"]
     assert watched <= 2 * alone, f"{watched:.2f}s against {alone:.2f}s of plain pytest"

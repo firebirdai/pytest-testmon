@@ -32,47 +32,18 @@ file's current blocks (`blocks`). It has no discovery, split, set-up or clean-up
 
 ## 5. What "consumed" means
 
-**Consumed is every fact that, had it been different, could have changed the answer. That includes what was looked
-for and not found.** A peer shares an answer only if its observer saw all of it.
+**A test's dependencies are what it used inside the project tree**: the blocks it executed and the project files
+it read or looked for. Both are observed per test. **Everything outside the tree is the environment** (the
+interpreter, installed packages, system files, `/proc`, the home directory, environment variables, services on the
+network), not observed per test but named by one value every answer consumes. This is testmon's granularity; what is
+new here is sharing the answers.
 
-**The one rule:** if something consumed cannot be observed reliably, the answer is not shared, the question is asked
-every time, and the user is told how many and why.
-**An answer whose consumption was not fully observed is never shared**: it is not reported at all.
+The exact rules, and what is not shared, are in the swarm's `docs/prover-protocol.md`.
 
-**Sharing requires the file trace.** A run without one (no permission, unsupported system) asks every question,
-shares nothing, sends nothing and says so: pytest runs the tests as it always does.
-
-Two watchers, both of which only watch:
-- **The operating system's file trace** of the answering process and every thread and process it creates. Python's
-  audit events are not enough: they have no event for `stat` or for reading the environment
-  ([audit events](https://docs.python.org/3/library/audit_events.html)), so an existence check would go unseen.
-- **The interpreter's monitoring** (`sys.monitoring`, 3.12+): which functions ran and which environment names were asked for.
-
-| Consumed | Observed | How, or why not |
-|---|---|---|
-| File content | precisely | file trace |
-| One function; the module without function bodies | precisely | testmon's blocks |
-| A configuration key | no: the whole file | file trace |
-| A path looked for and absent | precisely | file trace; bound as absent |
-| Directory listing | precisely | file trace; a new file or override changes it |
-| Environment name read from Python | precisely | monitoring of the standard library's own read |
-| Locale and time zone, also when native code reads them | precisely | always bound |
-| Whole environment listed through `os.environ`; environment read by a child program | **rule** | not observable |
-| Environment read by native code | as the whole environment | which names it read is not observable |
-| Installed packages; interpreter, system files and platform | precisely | every answer binds the installed distributions and the interpreter; a system file read is bound by its content |
-| All installed packages listed (entry points) | precisely | the listing of the package directories |
-| Files read by a subprocess or thread | precisely | file trace follows them. A subprocess also reads environment unseen: **rule** |
-| Thread or process still running when the test ends | its reads so far | what it reads later decides no outcome |
-| A process the trace does not follow | **rule** | its reads are unseen |
-| File outside the root that the question did not create | **rule** | no fact names it |
-| Network, or a service (a database too) the run did not start | **rule** | no fact names it |
-| Clock, randomness, a file's times | not consumed | a stated hole: logging and imports read them everywhere |
-
-System calls that name no file (host name, user id, processor count) are the other stated hole.
+**Sharing requires the file trace and an environment value.** Without either, pytest runs the tests as it always
+does, nothing is shared and the run says why, once.
 
 Two more rules:
-- **Watching never replaces or modifies an object that code outside the plugin can see.** No wrapped `open`,
-  no swapped `os.environ`, no patched import.
 - **A found question is never reported as passed, and an asked one never as found.** A found test produces no
   pytest test report. A test that ran reports its own outcome, even if a peer's answer landed first.
 
@@ -82,7 +53,7 @@ Two more rules:
 root: 13,496 facts held, 4 new
 questions: 56,990 found, 10 to ask
 FAILED tests/test_plan.py::test_open  (found: failed under this root)
-not shared: 3 (2 network, 1 subprocess environment)
+not shared: 3 (3 a file changed while the question ran)
 56,990 found, 10 asked (31 facts new of 13,531)
 ```
 

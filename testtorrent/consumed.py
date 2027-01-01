@@ -6,13 +6,11 @@ import stat as modes
 from collections import Counter
 from dataclasses import dataclass, field
 
-_PROBES = (".git", ".git/pyvenv.cfg", ".git/conda-meta/history")
-_BUILTIN = ("/dev/null", "/dev/random", "/dev/urandom", "/proc/self", "/etc/ld.so.preload")
 _CREATE = ("mkdir", "mkdirat", "mknod", "mknodat")
 _MOVE = ("rename", "renameat", "renameat2", "link", "linkat", "symlink", "symlinkat")
-_CHANGE = ("unlink", "unlinkat", "rmdir", "chmod", "fchmodat", "chown", "fchownat", "utimensat", "chdir")
+_CHANGE = ("unlink", "unlinkat", "rmdir", "chmod", "fchmodat", "chown", "fchownat", "utimensat")
 # These learn only whether a name is there.
-_EXISTS = ("stat", "lstat", "newfstatat", "fstatat64", "statx", "access", "faccessat", "faccessat2")
+_EXISTS = ("stat", "lstat", "newfstatat", "fstatat64", "statx", "access", "faccessat", "faccessat2", "statfs")
 _STRING = re.compile(r'"((?:[^"\\]|\\.)*)"(\.\.\.)?')
 _NOT_A_READ = re.compile("O_WRONLY|O_PATH|O_DIRECTORY")
 _ANNOTATION = re.compile(r"<(/[^>]*)>")
@@ -26,16 +24,20 @@ class _Refused(Exception):
 
 @dataclass
 class Read:
-    """Files by slot ("file:x" or "listing:x", True when present) and installed paths read."""
+    """What was read or looked for inside the root, by slot ("file:x" or "listing:x", True when present)."""
 
     slots: dict[str, bool] = field(default_factory=dict)
-    installed: dict[str, None] = field(default_factory=dict)
-    # How often each file of the root was opened for reading.
+    # How often each file of the root was opened for reading; a compiled file counts for its source.
     opens: Counter[str] = field(default_factory=Counter)
     not_shared: str | None = None
-    # `system:<path>` for content or names read outside the root, `there:<path>` for presence.
-    system: dict[str, str] = field(default_factory=dict)
-    environment: bool = False
+
+
+def source_of(path: str) -> str:
+    """The source a compiled file of `__pycache__` was made from; any other path itself."""
+    directory, found, name = path.rpartition("__pycache__/")
+    if not found or not name.endswith(".pyc"):
+        return path
+    return f"{directory}{name.split('.')[0]}.py"
 
 
 def _under(path: str, directory: str) -> str | None:
@@ -57,24 +59,25 @@ def _unescape(text: str) -> str:
 
 
 class _Reading:
-    """The names one question touched."""
+    """The names one question touched inside the root."""
 
-    def __init__(self, root: str, ignored: tuple[str, ...], system: tuple[str, ...]) -> None:
+    def __init__(self, root: str, imports: frozenset[str]) -> None:
         self.root = root
-        self.ignored = ignored
-        self.system = system
+        # Directories imports search: a new file there changes what a name means.
+        self.imports = imports
         self.read_ = Read()
         self.created: set[str] = set()
         self.half: dict[str, str] = {}
-        self.first: str | None = None
+        self.seen = False
+        # Each process's working directory, one cell shared by its threads.
+        self.cwd: dict[str, list[str]] = {}
 
     def line(self, text: str) -> None:
         rest = text.lstrip(" ")
         pid = rest[: len(rest) - len(rest.lstrip("0123456789"))]
         rest = rest[len(pid) :].lstrip(" ")
-        if self.first is None:
-            self.first = pid
-        if rest.startswith("+++"):
+        self.seen = True
+        if rest.startswith(("+++", "---")):
             return
         elif rest.endswith("<unfinished ...>"):
             self.half[pid] = rest[: -len("<unfinished ...>")]
@@ -94,34 +97,29 @@ class _Reading:
             return
         failed = returned.startswith("-1")
         absent = failed and ("ENOENT" in returned or "ENOTDIR" in returned)
+        here = self.cwd.setdefault(pid, [self.root])
         if name in ("clone", "clone3", "fork", "vfork"):
+            child = returned.split()[0]
+            if not failed:
+                self.cwd.setdefault(child, here if "CLONE_FS" in args else list(here))
             return
-        if name == "connect":
-            if "AF_INET" in args:
-                raise _Refused("network")
-            if "AF_UNIX" in args and "/nscd/socket" not in args:
-                raise _Refused("service")
-            return
-        if name in ("sendto", "sendmsg", "sendmmsg"):
-            if "sa_family=AF_INET" in args:
-                raise _Refused("network")
-            return
-        if name == "getdents64":
+        if name in ("getdents64", "fchdir"):
             found = _ANNOTATION.search(args)
             if found and not failed:
-                self.listing(found[1])
+                if name == "fchdir":
+                    here[0] = found[1]
+                else:
+                    self.listing(found[1])
             return
-        # The first process may start the question; another program reads its environment unseen.
-        if name in ("execve", "execveat") and not failed and pid != self.first:
-            raise _Refused("subprocess environment")
-        first = self.quoted(args)
+        # `getcwd` answers with a path and takes none.
+        first = None if name == "getcwd" else self.quoted(args)
         if first is None or not first[0]:
             return
-        path = self.resolve(args[: first[1]], first[0])
-        if "/.pytest_cache/v/" in path:
-            raise _Refused("another question's answer")
-        if path.startswith("/proc/") and path.endswith("/environ"):
-            self.read_.environment = True
+        path = self.resolve(args[: first[1]], first[0], here[0])
+        if name == "chdir":
+            if not failed:
+                here[0] = path
+            return
         if name in _CREATE:
             if not failed:
                 self.created.add(path)
@@ -132,7 +130,7 @@ class _Reading:
             if to is None:
                 return
             if not failed:
-                self.created.add(self.resolve(tail[: to[1]], to[0]))
+                self.created.add(self.resolve(tail[: to[1]], to[0], here[0]))
             if not name.startswith("symlink"):
                 self.read(path, absent)
             return
@@ -150,8 +148,12 @@ class _Reading:
             return
         if not failed and name.startswith("open") and not _NOT_A_READ.search(flags):
             relative = _under(path, self.root)
-            if relative is not None and path not in self.created:
-                self.read_.opens[relative] += 1
+            if relative is not None and path not in self.created and not _installed(relative):
+                source = source_of(relative)
+                self.read_.opens[source] += 1
+                # A program whose import read the compiled file depends on the source it came from.
+                if source != relative and os.path.isfile(os.path.join(self.root, source)):
+                    self.note("file", source, True)
         self.read(path, absent, name in _EXISTS)
 
     def quoted(self, args: str) -> tuple[str, int, int] | None:
@@ -163,64 +165,39 @@ class _Reading:
             raise _Refused("a path cut short in the trace")
         return _unescape(found[1]), found.start(), found.end()
 
-    def resolve(self, before: str, path: str) -> str:
+    def resolve(self, before: str, path: str, cwd: str) -> str:
         found = _ANNOTATION.search(before)
-        joined = os.path.join(found[1] if found else self.root, path)
-        return os.path.normpath(joined)
+        return os.path.normpath(os.path.join(found[1] if found else cwd, path))
 
     def read(self, path: str, absent: bool, exists: bool = False, listed: bool = False) -> None:
-        if path in self.created:
+        relative = _under(path, self.root)
+        # Outside the tree is the environment, which one value names; so are installed packages.
+        if relative is None or path in self.created or _installed(relative):
             return
-        if _cache(path):
-            # Compiled files are made from consumed sources, and a look at the directory itself reads
-            # nothing; anything else there is in no state, so a later file would change nothing.
-            looked = path.endswith(("__pycache__", ".pytest_cache")) and not listed
-            if not (looked or path.endswith(".pyc")) and _under(path, self.root) is not None:
+        if relative == ".git" or relative.startswith(".git/"):
+            return
+        if _cache(relative):
+            # No root holds a cache directory. Compiled files are made from consumed sources, and a look
+            # at the directory reads nothing; a file there, or a module that could be, is in no state.
+            looked = relative.endswith(("__pycache__", ".pytest_cache"))
+            if listed and looked and path in self.imports:
+                raise _Refused("a file in a cache directory")
+            if not (looked or relative.endswith(".pyc")):
                 raise _Refused("a file in a cache directory")
             return
-        if any(_under(path, prefix) is not None for prefix in _BUILTIN):
-            return
-        if _installed(path):
-            if listed or not absent:
-                self.read_.installed[path] = None
-            return
-        # A prefix holding the root binds nothing inside it; one inside the root, such as its venv, does.
-        if self.within(path, self.ignored):
-            return
-        relative = _under(path, self.root)
-        if relative is not None:
-            if relative == ".git" or relative.startswith(".git/"):
-                if relative in _PROBES:
-                    return
-                raise _Refused("a file outside the root")
-            if listed:
-                return self.note("listing", relative, True)
-            if absent:
-                return self.note("file", relative, False)
-            if exists:
-                return self.note("exists", relative, True)
-            try:
-                mode = os.stat(path).st_mode
-            except OSError:
-                raise _Refused("a file gone before it was read") from None
-            if modes.S_ISDIR(mode):
-                return self.note("listing", relative, True)
-            return self.note("file", relative, True)
-        above = any(_under(prefix, path) is not None for prefix in (*self.system, *self.ignored))
-        if self.within(path, self.system) or (above and listed):
-            kind = "there" if not listed and (absent or exists) else "system"
-            self.read_.system[f"{kind}:{path}"] = path
-            return
-        if above:
-            return
-        # pytest looks for its configuration above the root; nothing there is nothing read.
-        if absent and _under(self.root, os.path.dirname(path)) is not None:
-            return
-        if _under(self.root, path) is None:
-            raise _Refused("a file outside the root")
-
-    def within(self, path: str, prefixes: tuple[str, ...]) -> bool:
-        return any(_under(path, p) is not None and _under(self.root, p) is None for p in prefixes)
+        if listed:
+            return self.note("listing", relative, True)
+        if absent:
+            return self.note("file", relative, False)
+        if exists:
+            return self.note("exists", relative, True)
+        try:
+            mode = os.stat(path).st_mode
+        except OSError:
+            raise _Refused("a file gone before it was read") from None
+        if modes.S_ISDIR(mode):
+            return self.note("listing", relative, True)
+        return self.note("file", relative, True)
 
     def listing(self, path: str) -> None:
         self.read(path, False, listed=True)
@@ -230,21 +207,21 @@ class _Reading:
         self.read_.slots.setdefault(f"{kind}:{relative or '.'}", present)
 
 
-def _cache(path: str) -> bool:
-    return "/__pycache__" in path or "/.pytest_cache" in path
+def _cache(relative: str) -> bool:
+    return any(part in ("__pycache__", ".pytest_cache") for part in relative.split("/"))
 
 
-def _installed(path: str) -> bool:
-    return "/site-packages" in path or "/dist-packages" in path
+def _installed(relative: str) -> bool:
+    return any(part in ("site-packages", "dist-packages") for part in relative.split("/"))
 
 
-def from_trace(root: str, trace: str, ignored: tuple[str, ...], system: tuple[str, ...]) -> Read:
-    reading = _Reading(root.rstrip("/"), ignored, system)
+def from_trace(root: str, trace: str, imports: frozenset[str]) -> Read:
+    reading = _Reading(root.rstrip("/"), imports)
     try:
         for text in trace.split("\n"):
             if text:
                 reading.line(text)
-        if reading.first is None:
+        if not reading.seen:
             raise _Refused("no file trace")
     except _Refused as refused:
         return Read(not_shared=str(refused))

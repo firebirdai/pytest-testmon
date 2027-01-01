@@ -9,9 +9,9 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-# Only what a consumed name or a refusal comes from: names, programs and processes, peers, listings.
-# Every other call runs unstopped.
-_EVENTS = "trace=%file,execve,execveat,clone,clone3,fork,vfork,connect,sendto,sendmsg,sendmmsg,getdents64"
+# Only calls that take a path, and what follows processes and their working directories: a socket's
+# arguments are never paths, and every other call runs unstopped.
+_EVENTS = "trace=%file,clone,clone3,fork,vfork,fchdir,getdents64"
 _NONE = "no file trace"
 # Where strace writes, handed across the one re-execution; taken out of the environment at once.
 _HANDED = "TESTTORRENT_TRACE"
@@ -106,16 +106,3 @@ def _traced() -> bool:
 def unavailable() -> str | None:
     """Why there is no file trace, or None."""
     return None if _log is not None and _traced() else _NONE
-
-
-def alive() -> frozenset[str]:
-    """Threads and child processes of this process."""
-    try:
-        threads = os.listdir("/proc/self/task")
-        found = {f"thread {thread}" for thread in threads}
-        for thread in threads:
-            children = Path(f"/proc/self/task/{thread}/children").read_text()
-            found.update(f"process {child}" for child in children.split())
-    except OSError:
-        return frozenset()
-    return frozenset(found)
