@@ -55,10 +55,14 @@ class Prover:
 
     def collect(self, file: str) -> Reply:
         found = self._forked(lambda: self._collect(file))
+        if "died" in found:
+            found = {"tests": [], "error": found["died"]}
         return {"type": "collected", "file": file, **found}
 
     def blocks(self, files: list[str]) -> Reply:
         found = self._forked(lambda: self._blocks(files))
+        if "died" in found:
+            found = {"files": {file: [{"kind": "read", "path": file}] for file in files}}
         return {"type": "blocks", **found}
 
     def _pytest(self, file: str, run: Any, *extra: str) -> int:
@@ -83,7 +87,9 @@ class Prover:
         for file in files:
             sums = checksums(self._root / file)
             if sums is None:
-                kind = "read" if (self._root / file).is_file() else "absent"
+                # Only a name that is not there is absent; `exists` answers False for a bad name too.
+                there = os.path.exists(self._root / file) or "\0" in file
+                kind = "read" if there else "absent"
                 found[file] = [{"kind": kind, "path": file}]
             else:
                 found[file] = _entries(file, sums)

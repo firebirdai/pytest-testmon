@@ -250,3 +250,19 @@ def test_a_subprocess_is_not_shared(root: Path, start: Callable[..., Send]) -> N
 
 def test_an_answer_under_command_line_options_is_not_shared(start: Callable[..., Send]) -> None:
     assert _piece(start("-x"), "test_other.py")["test_other"]["not_shared"] == "command-line options"
+
+
+def test_blocks_answers_any_file_and_never_raises(root: Path, start: Callable[..., Send]) -> None:
+    (root / "deck.pptx").write_bytes(b"PK\x03\x04\x00\xff\xfe\x00binary\n\x00")
+    (root / "broken.py").write_text("def (:\n")
+    (root / "latin.py").write_bytes(b"x = '\xe9'\n")
+    (root / "cookie.py").write_bytes(b"# coding: nonsense\nx = 1\n")
+    (root / "empty.py").write_text("")
+    (root / "folder.py").mkdir()
+    names = ["deck.pptx", "broken.py", "latin.py", "cookie.py", "empty.py", "folder.py", "app.py\0"]
+    send = start()
+    files = send("blocks", files=names)["files"]
+    assert list(files) == names
+    for name in names[:-2]:
+        assert files[name] == [{"kind": "read", "path": name}], name
+    assert send("blocks", files=["app.py"])["files"]["app.py"][0]["kind"] == "block"

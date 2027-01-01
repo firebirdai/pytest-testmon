@@ -19,12 +19,17 @@ _SHARED = "<shared>"
 
 
 def _module(path: Path) -> Module | None:
-    """The file as testmon parses it; None when it gives no block (missing, empty, no syntax)."""
-    source = read_source_sha(str(path))[0]
-    if source is None:
+    """The file as testmon parses it; None when it gives no block, whatever is wrong with it."""
+    if path.suffix != ".py":
         return None
-    module = Module(source_code=source, ext="py")
-    return module if module.blocks else None
+    try:
+        source = read_source_sha(str(path))[0]
+        if source is None:
+            return None
+        module = Module(source_code=source, ext="py")
+        return module if module.blocks else None
+    except Exception:  # testmon raises on what it cannot decode; the file is then held whole
+        return None
 
 
 def checksums(path: Path) -> list[int] | None:
