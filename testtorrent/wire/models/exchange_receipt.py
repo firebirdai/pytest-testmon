@@ -19,11 +19,15 @@ class ExchangeReceipt:
         need (list[str]):
         accepted (list[str]):
         object_ (list[ExchangeReceiptObjectItem]):
+        held (int): Facts this request named that were held.
+        new (int): Facts this request added.
     """
 
     need: list[str]
     accepted: list[str]
     object_: list[ExchangeReceiptObjectItem]
+    held: int
+    new: int
 
     def to_dict(self) -> dict[str, Any]:
         need = self.need
@@ -35,6 +39,10 @@ class ExchangeReceipt:
             object_item = object_item_data.to_dict()
             object_.append(object_item)
 
+        held = self.held
+
+        new = self.new
+
         field_dict: dict[str, Any] = {}
 
         field_dict.update(
@@ -42,6 +50,8 @@ class ExchangeReceipt:
                 "need": need,
                 "accepted": accepted,
                 "object": object_,
+                "held": held,
+                "new": new,
             }
         )
 
@@ -63,10 +73,16 @@ class ExchangeReceipt:
 
             object_.append(object_item)
 
+        held = d.pop("held")
+
+        new = d.pop("new")
+
         exchange_receipt = cls(
             need=need,
             accepted=accepted,
             object_=object_,
+            held=held,
+            new=new,
         )
 
         return exchange_receipt

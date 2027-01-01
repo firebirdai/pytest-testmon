@@ -60,8 +60,6 @@ from .observation_receipt import ObservationReceipt
 from .observation_receipt_disposition import ObservationReceiptDisposition
 from .observation_receipt_page import ObservationReceiptPage
 from .observation_receipt_page_meta import ObservationReceiptPageMeta
-from .page import Page
-from .page_meta import PageMeta
 from .plan_change_page import PlanChangePage
 from .plan_change_page_meta import PlanChangePageMeta
 from .plan_change_type_0 import PlanChangeType0
@@ -158,8 +156,6 @@ __all__ = (
     "ObservationReceiptDisposition",
     "ObservationReceiptPage",
     "ObservationReceiptPageMeta",
-    "Page",
-    "PageMeta",
     "PlanChangePage",
     "PlanChangePageMeta",
     "PlanChangeType0",

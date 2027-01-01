@@ -18,6 +18,7 @@ def _get_kwargs(
     *,
     since: str | Unset = UNSET,
     limit: int | Unset = 50,
+    start: str | Unset = UNSET,
     cursor: str | Unset = UNSET,
     state: ReadPlanState | Unset = UNSET,
     if_none_match: str | Unset = UNSET,
@@ -31,6 +32,8 @@ def _get_kwargs(
     params["since"] = since
 
     params["limit"] = limit
+
+    params["start"] = start
 
     params["cursor"] = cursor
 
@@ -129,6 +132,7 @@ def sync_detailed(
     client: AuthenticatedClient,
     since: str | Unset = UNSET,
     limit: int | Unset = 50,
+    start: str | Unset = UNSET,
     cursor: str | Unset = UNSET,
     state: ReadPlanState | Unset = UNSET,
     if_none_match: str | Unset = UNSET,
@@ -142,6 +146,7 @@ def sync_detailed(
         run (UUID):
         since (str | Unset):
         limit (int | Unset):  Default: 50.
+        start (str | Unset):
         cursor (str | Unset):
         state (ReadPlanState | Unset):
         if_none_match (str | Unset):
@@ -158,6 +163,7 @@ def sync_detailed(
         run=run,
         since=since,
         limit=limit,
+        start=start,
         cursor=cursor,
         state=state,
         if_none_match=if_none_match,
@@ -176,6 +182,7 @@ def sync(
     client: AuthenticatedClient,
     since: str | Unset = UNSET,
     limit: int | Unset = 50,
+    start: str | Unset = UNSET,
     cursor: str | Unset = UNSET,
     state: ReadPlanState | Unset = UNSET,
     if_none_match: str | Unset = UNSET,
@@ -189,6 +196,7 @@ def sync(
         run (UUID):
         since (str | Unset):
         limit (int | Unset):  Default: 50.
+        start (str | Unset):
         cursor (str | Unset):
         state (ReadPlanState | Unset):
         if_none_match (str | Unset):
@@ -206,6 +214,7 @@ def sync(
         client=client,
         since=since,
         limit=limit,
+        start=start,
         cursor=cursor,
         state=state,
         if_none_match=if_none_match,
@@ -218,6 +227,7 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     since: str | Unset = UNSET,
     limit: int | Unset = 50,
+    start: str | Unset = UNSET,
     cursor: str | Unset = UNSET,
     state: ReadPlanState | Unset = UNSET,
     if_none_match: str | Unset = UNSET,
@@ -231,6 +241,7 @@ async def asyncio_detailed(
         run (UUID):
         since (str | Unset):
         limit (int | Unset):  Default: 50.
+        start (str | Unset):
         cursor (str | Unset):
         state (ReadPlanState | Unset):
         if_none_match (str | Unset):
@@ -247,6 +258,7 @@ async def asyncio_detailed(
         run=run,
         since=since,
         limit=limit,
+        start=start,
         cursor=cursor,
         state=state,
         if_none_match=if_none_match,
@@ -263,6 +275,7 @@ async def asyncio(
     client: AuthenticatedClient,
     since: str | Unset = UNSET,
     limit: int | Unset = 50,
+    start: str | Unset = UNSET,
     cursor: str | Unset = UNSET,
     state: ReadPlanState | Unset = UNSET,
     if_none_match: str | Unset = UNSET,
@@ -276,6 +289,7 @@ async def asyncio(
         run (UUID):
         since (str | Unset):
         limit (int | Unset):  Default: 50.
+        start (str | Unset):
         cursor (str | Unset):
         state (ReadPlanState | Unset):
         if_none_match (str | Unset):
@@ -294,6 +308,7 @@ async def asyncio(
             client=client,
             since=since,
             limit=limit,
+            start=start,
             cursor=cursor,
             state=state,
             if_none_match=if_none_match,

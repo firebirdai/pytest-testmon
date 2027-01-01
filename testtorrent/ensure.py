@@ -106,26 +106,26 @@ def _missing(client: AuthenticatedClient, run: str, ids: Sequence[str]) -> list[
 
 
 def _send(client: AuthenticatedClient, run: str, facts: Iterator[Fact]) -> int:
-    """Send facts in order within the request limits; holds at most one request."""
+    """Send facts in order within the request limits; returns how many the server added."""
     batch: list[Fact] = []
-    size = sent = 0
+    size = new = 0
 
-    def flush() -> None:
-        refused = exchange(client, run, objects=batch).need
-        if refused:
-            raise Refused("not accepted", 200, f"{len(refused)} facts sent came back as missing")
+    def flush() -> int:
+        receipt = exchange(client, run, objects=batch)
+        if receipt.need:
+            raise Refused("not accepted", 200, f"{len(receipt.need)} facts sent came back as missing")
+        return receipt.new
 
     for fact in facts:
         length = len(json.dumps(fact.node).encode()) + 100
         if batch and (len(batch) == IDS or size + length > BYTES):
-            flush()
+            new += flush()
             batch, size = [], 0
         batch.append(fact)
         size += length
-        sent += 1
     if batch:
-        flush()
-    return sent
+        new += flush()
+    return new
 
 
 def ensure(client: AuthenticatedClient, run: str, facts: Sequence[Fact]) -> HeldNew:
@@ -138,8 +138,19 @@ def ensure(client: AuthenticatedClient, run: str, facts: Sequence[Fact]) -> Held
     return HeldNew(len(unique) - new, new)
 
 
-def _walk(client: AuthenticatedClient, run: str, walk: Walk) -> HeldNew:
-    """Ask level by level under missing ids; the walk orders the missing facts children first."""
+def _count(walk: Walk) -> int:
+    """How many facts the root and the goals are, from the walk alone."""
+    seen = {walk.root(), walk.goals()}
+    asked = list(seen)
+    while asked:
+        children = walk.children("\n".join(asked)).split()
+        asked = [c for c in dict.fromkeys(children) if c not in seen]
+        seen.update(asked)
+    return len(seen)
+
+
+def _walk(client: AuthenticatedClient, run: str, walk: Walk) -> int:
+    """Ask level by level under missing ids, send children first; returns how many were new."""
     asked = list(dict.fromkeys([walk.root(), walk.goals()]))
     seen = set(asked)
     missing: list[str] = []
@@ -150,8 +161,7 @@ def _walk(client: AuthenticatedClient, run: str, walk: Walk) -> HeldNew:
         seen.update(asked)
 
     lines = walk.facts("\n".join(missing)).splitlines() if missing else []
-    new = _send(client, run, (Fact(f["id"], f["node"]) for f in map(json.loads, lines)))
-    return HeldNew(len(seen) - len(missing), new)
+    return _send(client, run, (Fact(f["id"], f["node"]) for f in map(json.loads, lines)))
 
 
 def ignored(directory: Path) -> str:
@@ -175,9 +185,9 @@ def ensure_root(
     walk = project(str(directory), "\n".join(test_files), ignored(directory))
     run, root, goals = str(uuid4()), walk.root(), walk.goals()
     receipt = open_as(client, run, root, goals, environment, keep)
-    counts = HeldNew(2, 0)
+    new = 0
     if receipt.state != RunReceiptState.ACTIVE:
-        counts = _walk(client, run, walk)
+        new = _walk(client, run, walk)
         receipt = open_as(client, run, root, goals, environment, keep)
     return Opened(
         run=run,
@@ -185,6 +195,6 @@ def ensure_root(
         goals=goals,
         digest_key=receipt.digest_key or "",
         event_cursor=receipt.event_cursor or "",
-        held=counts.held,
-        new=counts.new,
+        held=_count(walk) - new,
+        new=new,
     )

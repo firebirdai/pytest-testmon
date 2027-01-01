@@ -175,3 +175,22 @@ def test_the_wire_code_is_generated_from_the_server_s_api_document_and_never_edi
     left = {p.relative_to(committed) for p in committed.rglob("*.py") if p.name != "run.py"}
     assert left == {p.relative_to(tmp_path) for p in tmp_path.rglob("*.py")}
     assert all(filecmp.cmp(committed / p, tmp_path / p, shallow=False) for p in left)
+
+
+# §2 table
+def test_a_peer_reads_each_page_once_from_a_random_place_among_the_files(
+    open_world: Callable[[int], World],
+) -> None:
+    """A peer reads what is left from a random place among the files, the same for every page."""
+    world = open_world(2)
+    sent: list[str | None] = []
+    world.client.get_httpx_client().event_hooks["request"].append(
+        lambda r: sent.append(r.url.params.get("start"))
+    )
+    mine = runs(world)
+    first = mine.read(world.run, None, 1)
+    second = mine.read(world.run, first.next_cursor, 1)
+    runs(world).read(world.run, None, 1)
+    assert {x.question for x in (*first.listed, *second.listed)} == set(world.questions)
+    assert sent[0] == sent[1] != sent[2]
+    assert sent[0]

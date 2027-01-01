@@ -35,7 +35,7 @@ answered found. They share an import. A **block** is one question.
 | Ensure the root | metainfo, Merkle tree (BEP 52) | Ensure step, not the peer: open its own run with the root and goals ids, then ask about the root id, walk down only under missing ids, send missing facts children first | `PUT /v2/runs/{run}`, `POST …/exchanges` |
 | Join the swarm | tracker announce | Open its own run with the root and goals ids | `PUT /v2/runs/{run}` |
 | Bind outside names | handshake: say what you have | Answer each bind the plan lists: environment names, package versions, withheld files | `bind.process`: start, exchange, report |
-| Read the bitfield | bitfield | Read what is left, one page at a time, each page once | `GET …/plan?state=remaining&limit=…` |
+| Read the bitfield | bitfield | Read what is left, one page at a time, each page once, from a random place among the files | `GET …/plan?state=remaining&limit=…` |
 | Hear haves | `have` | Drop answered questions from the page and piece in hand | `GET …/events` |
 | Pick | random first piece; strict priority | Fetch the page's question facts; take a random file nobody is on; finish it before taking another | `want` |
 | Announce | `request` | Start the piece's questions. `already answered` means drop it, unless the plan still lists it open | `PUT …/attempts/{batch}` |
@@ -175,6 +175,8 @@ not shared: 3 (2 network, 1 subprocess environment)
 ```
 
 - A found failure is printed with the report text of its answer, and fails the invocation.
+- `held` is what the server already had of the facts this invocation named, `new` what it added, both as
+  the server's replies count them. A second run prints every fact of the root and goals as held.
 - `found` is all questions minus those this invocation asked. Duplicate starts are shown when there are any.
 - The parent fails the invocation if a peer exits without a completion or release receipt, if a report was refused,
   or if `asked` does not equal `shared + not shared (with reasons)`. **It names the peer, the question and the reason.**
@@ -211,21 +213,13 @@ facts at most 10 per changed file; "about 1,000" at most 2,000; "a few MB" at mo
 
 Each is raised with the server, never worked around. The choices behind this page are in `DECISIONS.md`.
 
-1. **A random piece.** `GET /v2/runs/{run}/plan?state=remaining&limit=N` pages from the start, by an opaque cursor,
-   in question order. Needed: a starting point (`from=<question id prefix>`, wrapping), and an order that keeps one
-   file's questions together. Without them 16 cold peers collide on page one, and a file spread over pages is
-   imported once per page.
-2. **A have that retires a question.** A passed call stays open to other runs until its maker cleans up, possibly
+1. **A have that retires a question.** A passed call stays open to other runs until its maker cleans up, possibly
    at the end of its session. Needed: "answered, waiting on another run's clean-up". Without it other peers ask it again.
-3. **A question asked but not shared.** No report says "settled, do not share", so the run cannot complete. Needed: a
+2. **A question asked but not shared.** No report says "settled, do not share", so the run cannot complete. Needed: a
    report that settles it for the runs of this invocation and that no later run finds. Without it each peer asks it,
    releases its run, and a project with such a question may keep no graph on its line.
-4. **Binds across peers.** Bind answers count for one run, so 16 peers send equal binds and an unchanged root still gets
+3. **Binds across peers.** Bind answers count for one run, so 16 peers send equal binds and an unchanged root still gets
    new facts. Needed: `PUT /v2/runs/{run}` naming an earlier run of the same invocation whose binds it takes.
-5. **Ensure replies.** The exchange reply is `need`, `accepted`, `object`, not `{held, new}`. The ensure step counts
-   `new` from what it sent; another peer's concurrent send can make that slightly high.
-6. **The name of a function part.** The docs give `python-function:<name>` for split roles, not the dependency slot
-   (`python-function:<file>:<name>`), nor a name for the module without its function bodies. Both need to be in the contract.
-7. **The answer a report stood over.** An `applied` receipt does not name the answer it replaced, so a disagreement
+4. **The answer a report stood over.** An `applied` receipt does not name the answer it replaced, so a disagreement
    with an answer not yet heard goes unseen. Needed: the replaced answer in the receipt.
-8. **Memory.** `docs/server.md` says one run of 3,000 tests reaches 4 GiB. Needed before the size tests can pass.
+5. **Memory.** `docs/server.md` says one run of 3,000 tests reaches 4 GiB. Needed before the size tests can pass.

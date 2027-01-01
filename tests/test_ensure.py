@@ -142,11 +142,20 @@ def test_ensure_costs_1_request_if_nothing_changed_and_about_4_if_one_file_did(
     assert 1 <= changed <= 6
 
 
-# §8.5
-def test_the_ensure_step_counts_new_facts_from_what_it_sent(
+# §6 output
+def test_a_second_run_prints_every_fact_of_the_root_and_goals_as_held(step: Step) -> None:
+    """A second run prints every fact of the root and goals as held."""
+    first, _ = step()
+    second, _ = step()
+    assert (second.held, second.new) == (first.held + first.new, 0)
+    assert second.held > 2
+
+
+# §6 output
+def test_the_ensure_step_counts_new_facts_from_what_the_server_added(
     step: Step, client: AuthenticatedClient
 ) -> None:
-    """The ensure step counts new facts from what it sent."""
+    """The ensure step counts new facts from what the server added."""
     sent: list[int] = []
     client.get_httpx_client().event_hooks["request"].append(
         lambda r: sent.append(r.read().count(b'"node"'))

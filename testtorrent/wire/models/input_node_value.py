@@ -30,7 +30,8 @@ class InputNodeValue:
     listing: dependency keeps its own name.
 
         Attributes:
-            slot (str):
+            slot (str): The input's name. A function of a file is python-function:<file>:<name>, its classes' names dotted
+                before the function's; the module without its function bodies is python-function:<file>:<module>.
             type_ (str):
             presence (InputNodeValuePresence):
             digest (str | Unset):

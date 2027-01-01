@@ -1,5 +1,6 @@
 """Hand-made, not generated: `types.Server` as one call of the generated client each."""
 
+import secrets
 from collections.abc import Mapping, Sequence
 from uuid import UUID
 
@@ -22,12 +23,14 @@ from testtorrent.wire.types import UNSET, Unset
 
 
 class Runs:
-    """Holds the client and the two labels every run is opened with: constant."""
+    """Holds the client, the two labels every run is opened with and where its reads start: constant."""
 
     def __init__(self, client: AuthenticatedClient, environment: str, keep: str) -> None:
         self._client = client
         self._environment = environment
         self._keep = keep
+        # A random place among the files, the same for every page, so that peers do not collide.
+        self._start = secrets.token_hex(8)
 
     def open(self, run: str, root: str, goals: str) -> Opened:
         receipt = open_as(self._client, run, root, goals, self._environment, self._keep)
@@ -43,6 +46,7 @@ class Runs:
                 state=ReadPlanState.REMAINING,
                 limit=limit,
                 cursor=cursor or UNSET,
+                start=self._start,
             )
         )
         listed = tuple(
