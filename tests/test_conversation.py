@@ -146,3 +146,12 @@ def test_when_the_server_refuses_one_batch_the_run_s_later_answers_are_still_sha
     assert "the server refused: 500" in refused.output, refused.output
     passes(project)
     assert project.ran.count("test_a") + project.ran.count("test_b") == 5, project.ran
+
+
+def test_a_test_is_answered_when_its_test_pytest_question_is_satisfied_a_plan_lists_the_questions_still_to_run(project: Project) -> None:
+    """A test is answered when its `test.pytest` question is satisfied; a plan lists the questions still to run."""
+    project.write("test_tax.py", project.noting("test_vat") + project.noting("test_rate"))
+    passes(project)
+    assert project.ran == ["test_vat", "test_rate"]
+    assert "2 answered earlier" in passes(project).output
+    assert project.ran == ["test_vat", "test_rate"]

@@ -294,8 +294,9 @@ counts for each rule name, which is where the counts of tests come from. A fragm
 `question`, `state` and `dependencies`, with `answer` and `evidence` once answered and `active`
 while a peer works on it.
 The plan lists a clean-up as left until every call of the run that requires it has a result.
-The plan lists the questions a run must answer, its set-ups, calls and clean-ups, and a test is
-answered when its `test.pytest` question is satisfied.
+A test is answered when its `test.pytest` question is satisfied; a plan lists the questions still to
+run. Those are its set-ups, calls and clean-ups, so a test question that is not listed says nothing
+about its test: the test is to run while its call is listed as unanswered.
 With `since`, the reply holds what changed, and a question answered since is listed as
 `{"type": "remove", "question"}`.
 
