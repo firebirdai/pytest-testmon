@@ -10,6 +10,8 @@ _BUILTIN = ("/dev/null", "/dev/random", "/dev/urandom", "/proc/self", "/etc/ld.s
 _CREATE = ("mkdir", "mkdirat", "mknod", "mknodat")
 _MOVE = ("rename", "renameat", "renameat2", "link", "linkat", "symlink", "symlinkat")
 _CHANGE = ("unlink", "unlinkat", "rmdir", "chmod", "fchmodat", "chown", "fchownat", "utimensat", "chdir")
+# These learn only whether a name is there.
+_EXISTS = ("stat", "lstat", "newfstatat", "fstatat64", "statx", "access", "faccessat", "faccessat2")
 _STRING = re.compile(r'"((?:[^"\\]|\\.)*)"(\.\.\.)?')
 _ANNOTATION = re.compile(r"<(/[^>]*)>")
 _ESCAPE = re.compile(rb"\\([0-7]{1,3}|.)")
@@ -138,7 +140,7 @@ class _Reading:
         # SHORTCUT: a write-only create or append reads nothing; the old size `tell()` gives goes unseen.
         if not failed and name.startswith("open") and "O_WRONLY|O_CREAT" in flags:
             return
-        self.read(path, absent)
+        self.read(path, absent, name in _EXISTS)
 
     def quoted(self, args: str) -> tuple[str, int, int] | None:
         """The first C string among `args`, with where it starts and ends."""
@@ -154,7 +156,7 @@ class _Reading:
         joined = os.path.join(found[1] if found else self.root, path)
         return os.path.normpath(joined)
 
-    def read(self, path: str, absent: bool) -> None:
+    def read(self, path: str, absent: bool, exists: bool = False) -> None:
         if path in self.created or _cache(path):
             return
         if any(_under(path, prefix) is not None for prefix in _BUILTIN):
@@ -175,6 +177,8 @@ class _Reading:
                 raise _Refused("a file outside the root")
             if absent:
                 return self.note("file", relative, False)
+            if exists:
+                return self.note("exists", relative, True)
             try:
                 mode = os.stat(path).st_mode
             except OSError:
