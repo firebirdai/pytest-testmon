@@ -6,7 +6,6 @@ import re
 import site
 import sys
 import sysconfig
-import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -18,7 +17,6 @@ from testtorrent.packages import package_slots, site_directories
 from testtorrent.trace import Tracer, alive
 from testtorrent.types import Consumption
 
-_ALIVE = "thread or process still alive"
 _LIBRARY = re.compile(r"\.so(\.[0-9]+)*$")
 # What decides which tests run and how, read by pytest before anything watches.
 _PYTEST_ENVIRONMENT = (
@@ -72,10 +70,13 @@ class _Watch:
         if isinstance(self.tracer, str):
             return Consumption(not_shared=self.tracer)
         try:
-            _settle(sum(name.startswith("thread ") for name in self.before))
+            # The trace follows what this process starts from now on, and nothing it had already.
+            if any(name.startswith("process ") for name in self.before):
+                return Consumption(not_shared="a process started before the trace")
+            # Threads and children still running are traced to here; what they read later decides nothing.
             trace = self.tracer.detach()
-            if alive() - self.before:
-                return Consumption(not_shared=_ALIVE)
+            if trace is None:
+                return Consumption(not_shared="the file trace stopped early")
             text = trace.read_text(errors="replace")
             if _FORKED in text:
                 return Consumption(not_shared="environment read by a forked process")
@@ -135,14 +136,6 @@ class _Watch:
             facts.append({"kind": kind, "name": name})
         unique = {json.dumps(e, sort_keys=True): e for e in facts}
         return Consumption(tuple(unique[key] for key in sorted(unique)))
-
-
-def _settle(threads: int) -> None:
-    """Give a joined thread the moment it takes to leave; one that stays is found alive."""
-    deadline = time.monotonic() + 0.1
-    # A task directory has two links besides one for each thread.
-    while os.stat("/proc/self/task").st_nlink - 2 > threads and time.monotonic() < deadline:
-        time.sleep(0.001)
 
 
 def _now(marker: Path) -> int:

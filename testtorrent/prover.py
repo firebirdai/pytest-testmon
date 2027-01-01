@@ -66,7 +66,10 @@ class Prover:
         return {"type": "blocks", **found}
 
     def _pytest(self, file: str, run: Any, *extra: str) -> int:
-        fixed = ["-q", "-p", "no:cacheprovider", "-p", "no:testmon", f"--rootdir={self._root}"]
+        from testtorrent.run import STOCK_TESTMON
+
+        off = [part for name in ("cacheprovider", *STOCK_TESTMON) for part in ("-p", f"no:{name}")]
+        fixed = ["-q", *off, f"--rootdir={self._root}"]
         import pytest  # imported in the forked child, under its watch
 
         return int(pytest.main([*fixed, *extra, *self._options, str(self._root / file)], plugins=[run]))

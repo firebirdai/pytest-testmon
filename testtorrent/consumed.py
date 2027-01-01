@@ -65,7 +65,6 @@ class _Reading:
         self.system = system
         self.read_ = Read()
         self.created: set[str] = set()
-        self.alive: set[str] = set()
         self.half: dict[str, str] = {}
         self.first: str | None = None
 
@@ -76,7 +75,7 @@ class _Reading:
         if self.first is None:
             self.first = pid
         if rest.startswith("+++"):
-            self.alive.discard(pid)
+            return
         elif rest.endswith("<unfinished ...>"):
             self.half[pid] = rest[: -len("<unfinished ...>")]
         elif rest.startswith("<... "):
@@ -88,15 +87,14 @@ class _Reading:
 
     def call(self, pid: str, text: str) -> None:
         name, opened, rest = text.partition("(")
+        if name.startswith("clone") and "CLONE_UNTRACED" in rest:
+            raise _Refused("a process the trace did not follow")
         args, returns, returned = rest.rpartition(" = ")
         if not opened or not returns:
             return
         failed = returned.startswith("-1")
         absent = failed and ("ENOENT" in returned or "ENOTDIR" in returned)
         if name in ("clone", "clone3", "fork", "vfork"):
-            child = re.match(r"[0-9]+", returned)
-            if child and child[0] != "0":
-                self.alive.add(child[0])
             return
         if name == "connect":
             if "AF_INET" in args:
@@ -245,8 +243,6 @@ def from_trace(root: str, trace: str, ignored: tuple[str, ...], system: tuple[st
         for text in trace.split("\n"):
             if text:
                 reading.line(text)
-        if reading.alive:
-            raise _Refused("a thread or process still alive")
         if reading.first is None:
             raise _Refused("no file trace")
     except _Refused as refused:

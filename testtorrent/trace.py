@@ -51,8 +51,10 @@ class Tracer:
         libc.prctl(_SET_PTRACER, ctypes.c_ulong(0), 0, 0, 0)
         return Tracer(process, directory)
 
-    def detach(self) -> Path:
-        """Stop tracing; the trace file is complete on return."""
+    def detach(self) -> Path | None:
+        """Stop tracing; the trace file is complete on return, or None when strace had already left."""
+        if self.process.poll() is not None:
+            return None
         self.process.send_signal(signal.SIGINT)
         self.process.wait(timeout=30)
         return self.directory / "trace"

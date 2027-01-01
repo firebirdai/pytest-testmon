@@ -7,6 +7,12 @@ import pytest
 
 Reply = dict[str, Any]
 
+# The stock plugin under its registered name, its module's, and the name its docs use.
+STOCK_TESTMON = ("pytest-testmon", "testmon", "testmon.pytest_testmon")
+# Its options and ini keys (testmon/pytest_testmon.py): a repository may set them, here they do nothing.
+_FLAGS = ("testmon", "testmon-noselect", "testmon-nocollect", "testmon-forceselect", "testmon-singleprocess", "tmnet", "tmnet-mirror")
+_INI = ("environment_expression", "testmon_ignore_dependencies", "tmnet_url", "tmnet_api_key")
+
 
 class Run:
     """A pytest plugin: runs only the asked tests and attributes what each one executes."""
@@ -17,6 +23,14 @@ class Run:
         self.collected: list[str] = []
         self.tests: dict[str, list[Any]] = {}
         self.failures: list[str] = []
+
+    def pytest_addoption(self, parser: Any) -> None:
+        for flag in _FLAGS:
+            parser.addoption(f"--{flag}", action="store_true", dest=f"ignored_{flag}")
+        parser.addoption("--no-testmon", action="store_true", dest="ignored_off")
+        parser.addoption("--testmon-env", dest="ignored_env")
+        for key in _INI:
+            parser.addini(key, "testmon's, unused", type="args" if key.endswith("dependencies") else "string")
 
     def pytest_collection_modifyitems(self, items: list[Any]) -> None:
         self.collected = [item.nodeid for item in items]

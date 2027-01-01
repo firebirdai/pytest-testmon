@@ -62,7 +62,8 @@ Two watchers, both of which only watch:
 | Installed packages; interpreter, system files and platform | precisely | every answer binds the installed distributions and the interpreter; a system file read is bound by its content |
 | All installed packages listed (entry points) | precisely | the listing of the package directories |
 | Files read by a subprocess or thread | precisely | file trace follows them. A subprocess also reads environment unseen: **rule** |
-| Thread or process still alive when the answer closes | **rule** | it may still read |
+| Thread or process still running when the test ends | its reads so far | what it reads later decides no outcome |
+| A process the trace does not follow | **rule** | its reads are unseen |
 | File outside the root that the question did not create | **rule** | no fact names it |
 | Network, or a service (a database too) the run did not start | **rule** | no fact names it |
 | Clock, randomness, a file's times | not consumed | a stated hole: logging and imports read them everywhere |

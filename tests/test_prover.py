@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -443,3 +444,64 @@ def test_an_internal_error_is_a_reply_and_the_prover_goes_on(start: Callable[...
 
 def test_the_repository_directory_is_left_out_of_every_root(root: Path, start: Callable[..., Send]) -> None:
     assert ".git" in start()("hello", protocol=1, root=str(root))["omit"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A daemon thread that outlives the test.
+        "done = threading.Event()\n"
+        "def read():\n    open('data.txt').read()\n    done.set()\n    time.sleep(60)\n"
+        "threading.Thread(target=read, daemon=True).start()\nassert done.wait(10)",
+        # A child process still running at the end.
+        "back, there = os.pipe()\n"
+        "if os.fork() == 0:\n"
+        "    open('data.txt').read()\n    os.write(there, b'.')\n    time.sleep(20)\n    os._exit(0)\n"
+        "assert os.read(back, 1)",
+    ],
+)
+def test_what_still_runs_at_the_end_is_shared_with_its_reads(
+    root: Path, start: Callable[..., Send], body: str
+) -> None:
+    (root / "data.txt").write_text("1")
+    answer = _answer(root, start(), "import threading, time\n" + body)
+    assert not answer.get("not_shared"), answer
+    assert _covered(answer, "read", "data.txt"), answer
+
+
+def test_a_thread_pool_started_at_import_is_shared(root: Path, start: Callable[..., Send]) -> None:
+    (root / "pool.py").write_text(
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "POOL = ThreadPoolExecutor(8)\nlist(POOL.map(abs, range(8)))\n"
+    )
+    answer = _answer(root, start(), "import pool")
+    assert not answer.get("not_shared"), answer
+
+
+def test_a_process_the_trace_did_not_follow_is_not_shared(root: Path, tmp_path_factory: pytest.TempPathFactory, start: Callable[..., Send]) -> None:
+    site = tmp_path_factory.mktemp("site")
+    (site / "sitecustomize.py").write_text(
+        "import os, subprocess\n"
+        "os.register_at_fork(after_in_child=lambda: subprocess.Popen(['sleep', '5']))\n"
+    )
+    answer = _answer(root, start(path=str(site)), "pass")
+    assert answer.get("not_shared") == "a process started before the trace", answer
+
+
+@pytest.mark.parametrize("config", ["pytest.ini", "pyproject.toml"])
+def test_the_repositorys_own_testmon_options_are_off(root: Path, start: Callable[..., Send], config: str) -> None:
+    header = "[tool.pytest.ini_options]" if config.endswith("toml") else "[pytest]"
+    options = "--testmon --testmon-env=x -q -rs"
+    (root / config).write_text(f"{header}\naddopts = '{options}'\n".replace("'", '"' if config.endswith("toml") else ""))
+    send = start()
+    assert len(send("collect", file="test_sum.py")["tests"]) == 5
+    answers = _piece(send, "test_sum.py", "test_sum", "test_env")
+    assert {a["outcome"] for a in answers.values()} == {"pass"}, answers
+    assert not answers["test_sum"].get("not_shared"), answers
+    assert not (root / ".testmondata").exists()
+
+
+def test_a_process_cloned_out_of_the_trace_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
+    number = {"x86_64": 56, "aarch64": 220}[platform.machine()]
+    body = f"import ctypes\nif ctypes.CDLL(None).syscall({number}, 0x00800000 | 17, 0, 0, 0, 0) == 0:\n    os._exit(0)"
+    assert _answer(root, start(), body).get("not_shared") == "a process the trace did not follow"
