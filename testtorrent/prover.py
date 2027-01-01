@@ -454,7 +454,8 @@ def _reply(prover: Prover, kind: str, request: Mapping[str, Any]) -> Iterator[Re
         case "ask_piece":
             yield from prover.ask_piece(request["piece"], request["asks"])
         case "collect":
-            yield from prover.collect(request["files"])
+            # SHORTCUT: one `file` is taken too, until the swarm sends `files`; drop it then.
+            yield from prover.collect(request["files"] if "files" in request else [request["file"]])
         case "blocks":
             yield from prover.blocks(request["files"])
         case "bind":
