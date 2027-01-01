@@ -1,4 +1,4 @@
-"""The calls that ensure facts: open a run, walk the checkout, send only what the server lacks."""
+"""The calls that ensure facts: open a run, walk the project, send only what the server lacks."""
 
 import json
 import subprocess
@@ -28,7 +28,7 @@ BYTES = 900_000
 
 
 class Walk(Protocol):
-    """The native reading of a checkout; texts are one value per line."""
+    """The native reading of a project; texts are one value per line."""
 
     def root(self) -> str: ...
     def goals(self) -> str: ...

@@ -99,15 +99,15 @@ class _Watch:
         if packages is None:
             return Consumption(not_shared="a file of no package")
         parts, whole = self._parts(seen)
-        entries = [*self.inherited.consumed]
+        facts = [*self.inherited.consumed]
         # Compiled files are made from a source that is consumed itself.
         read = [f for f in files if not _compiled(str(f["slot"]))]
-        entries += [f for f in read if str(f["slot"]) not in whole]
+        facts += [f for f in read if str(f["slot"]) not in whole]
         names = [*parts, *packages, *ALWAYS_BOUND]
         names += [f"env:{name}" for name in seen.environment]
         names += [f"listing:{directory}" for directory in seen.listed]
-        entries += [{"slot": name} for name in names]
-        unique = {json.dumps(e, sort_keys=True): e for e in entries}
+        facts += [{"slot": name} for name in names]
+        unique = {json.dumps(e, sort_keys=True): e for e in facts}
         if seen.whole_environment:
             return Consumption(not_shared="whole environment listed")
         return Consumption(tuple(unique[key] for key in sorted(unique)))

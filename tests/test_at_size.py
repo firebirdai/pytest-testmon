@@ -1,4 +1,4 @@
-"""Tests of at_size, each named by a sentence of the model or the README. Bodies are not written.
+"""Tests of at_size, each named by a sentence of the model or the README. An empty body fails.
 
 Run on a Linux host with at least 16 cores and memory, against a real server; not run on the authoring machine.
 """

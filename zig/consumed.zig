@@ -48,15 +48,15 @@ const Reading = struct {
 
     fn call(self: *Reading, pid: []const u8, text: []const u8) !void {
         const open = std.mem.indexOfScalar(u8, text, '(') orelse return;
-        const result_at = std.mem.lastIndexOf(u8, text, " = ") orelse return;
+        const returns_at = std.mem.lastIndexOf(u8, text, " = ") orelse return;
         const name = text[0..open];
-        const args = text[open + 1 .. result_at];
-        const result = text[result_at + 3 ..];
-        const failed = std.mem.startsWith(u8, result, "-1");
-        const absent = failed and (std.mem.indexOf(u8, result, "ENOENT") != null or std.mem.indexOf(u8, result, "ENOTDIR") != null);
+        const args = text[open + 1 .. returns_at];
+        const returned = text[returns_at + 3 ..];
+        const failed = std.mem.startsWith(u8, returned, "-1");
+        const absent = failed and (std.mem.indexOf(u8, returned, "ENOENT") != null or std.mem.indexOf(u8, returned, "ENOTDIR") != null);
 
         if (is(name, &.{ "clone", "clone3", "fork", "vfork" })) {
-            const child = result[0 .. std.mem.indexOfNone(u8, result, "0123456789") orelse result.len];
+            const child = returned[0 .. std.mem.indexOfNone(u8, returned, "0123456789") orelse returned.len];
             if (!failed and child.len > 0 and !std.mem.eql(u8, child, "0")) try self.alive.put(self.arena, child, {});
             return;
         }
@@ -110,7 +110,7 @@ const Reading = struct {
 
     /// The first C string among `args`, unescaped.
     fn quoted(self: *Reading, args: []const u8) !?Quoted {
-        // Skip `<path>` annotations, which are never quoted.
+        // Pass over `<path>` annotations, which are never quoted.
         const at = std.mem.indexOfScalar(u8, args, '"') orelse return null;
         var out: std.ArrayList(u8) = .empty;
         var i = at + 1;
@@ -189,7 +189,7 @@ const Reading = struct {
         try self.note("listing", if (relative.len == 0) "." else relative, try self.arena.dupe(u8, &digest));
     }
 
-    /// The first observation of a name stands: a later one may follow the question's own change.
+    /// The first sighting of a name stands: a later one may follow the question's own change.
     fn note(self: *Reading, kind: []const u8, relative: []const u8, digest: ?[]const u8) !void {
         const slot = try std.fmt.allocPrint(self.arena, "{s}:{s}", .{ kind, if (relative.len == 0) "." else relative });
         const entry = try self.seen.getOrPut(self.arena, slot);

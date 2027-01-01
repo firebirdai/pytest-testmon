@@ -68,8 +68,8 @@ class _Watch:
         return _Watch(inherited)
 
     def close(self) -> Consumption:
-        entry = {"slot": f"seen:{os.getpid()}"}
-        return Consumption((*self.inherited.consumed, entry))
+        seen = {"slot": f"seen:{os.getpid()}"}
+        return Consumption((*self.inherited.consumed, seen))
 
 
 @dataclass
@@ -207,21 +207,21 @@ def test_a_discovery_s_answer_is_the_file_s_questions_b1(run: _Run) -> None:
 # §2 discovery
 def test_a_body_edit_leaves_the_discovery_held() -> None:
     """A body edit leaves the discovery held."""
-    # Fails: needs the server and the whole client; not written.
+    # Fails: needs the server and the whole client; no body yet.
     pytest.fail("needs pytest_side and a server")
 
 
 # §2 discovery; B15
 def test_a_changed_or_new_file_asks_only_the_discoveries_that_consumed_it_b15() -> None:
     """A changed or new file asks only the discoveries that consumed it; B15."""
-    # Fails: needs the server and the whole client; not written.
+    # Fails: needs the server and the whole client; no body yet.
     pytest.fail("needs pytest_side and a server")
 
 
 # §2 discovery
 def test_the_swarm_discovers_a_cold_project_together_one_file_per_piece() -> None:
     """The swarm discovers a cold project together, one file per piece."""
-    # Fails: needs the server and the whole client; not written.
+    # Fails: needs the server and the whole client; no body yet.
     pytest.fail("needs pytest_side and a server")
 
 

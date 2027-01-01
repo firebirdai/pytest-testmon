@@ -1,6 +1,5 @@
 """Ensure what an answer consumed, then report it; keep asked ids, disagreements and counts."""
 
-import json
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -70,13 +69,13 @@ class Reporter:
         }
         evidence = self._fact("observation", value, edges, facts)
         self._asked[answer.question] = (dependencies, answer.outcome)
-        item = ObservationBatchItemsItem(
+        report = ObservationBatchItemsItem(
             attempt=UUID(started.attempt),
             generation=started.generation,
             question=answer.question,
             evidence=evidence,
         )
-        self._waiting.append((item, facts))
+        self._waiting.append((report, facts))
         self.flush()
 
     def flush(self) -> None:
@@ -84,8 +83,8 @@ class Reporter:
         if not self._waiting:
             return
         ensure(self._client, self._run, [f for _, facts in self._waiting for f in facts])
-        items = [item for item, _ in self._waiting]
-        body = ObservationBatch(items=items)
+        reports = [report for report, _ in self._waiting]
+        body = ObservationBatch(items=reports)
         number = self._batch + 1
         receipts = accepted(
             lambda: contribute_observations.sync_detailed(
@@ -94,18 +93,18 @@ class Reporter:
         ).data
         self._batch = number
         self._waiting = []
-        for item, receipt in zip(items, receipts, strict=True):
+        for report, receipt in zip(reports, receipts, strict=True):
             disposition = receipt.disposition.value
             if disposition == "rediscover":
                 self._not_shared[disposition] += 1
                 continue
             self._shared += 1
             if disposition == "applied" and receipt.decision:
-                mine = self._asked[item.question]
+                mine = self._asked[report.question]
                 if mine is not None and mine[1] == "pass":
-                    self._awaiting[item.question] = receipt.decision
+                    self._awaiting[report.question] = receipt.decision
             elif receipt.decision:
-                self._compare(item.question, receipt.decision)
+                self._compare(report.question, receipt.decision)
 
     def hear(self, answered: Mapping[str, str]) -> None:
         """Compare what peers answered with what this peer asked."""

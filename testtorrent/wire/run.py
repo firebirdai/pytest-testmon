@@ -1,4 +1,4 @@
-"""Written by hand, not generated: `types.Server` as one call of the generated client each."""
+"""Hand-made, not generated: `types.Server` as one call of the generated client each."""
 
 from collections.abc import Mapping, Sequence
 from uuid import UUID
@@ -36,7 +36,7 @@ class Runs:
         )
 
     def read(self, run: str, cursor: str | None, limit: int) -> Page:
-        snapshot = accepted(
+        plan = accepted(
             lambda: read_plan.sync_detailed(
                 UUID(run),
                 client=self._client,
@@ -52,15 +52,15 @@ class Runs:
                 None if isinstance(change.fragment.answer, Unset) else change.fragment.answer,
                 change.fragment.active is True,
             )
-            for change in snapshot.changes.data
+            for change in plan.changes.data
             if isinstance(change, PlanChangeType0)
         )
-        summary = snapshot.summary
+        summary = plan.summary
         return Page(
             listed,
-            snapshot.version,
-            snapshot.event_cursor,
-            snapshot.changes.meta.next_cursor,
+            plan.version,
+            plan.event_cursor,
+            plan.changes.meta.next_cursor,
             summary.failed,
             summary.satisfied + summary.failed,
             summary.discover + summary.blocked + summary.runnable,

@@ -148,7 +148,7 @@ def split_python(content: bytes) -> dict[str, str]:
                     lines[first : node.end_lineno]
                 )
                 slots[slot] = _sha256(source)
-                # A one-line function keeps its line, so adding one changes the module.
+                # A one-line function keeps its line, so another one changes the module.
                 if node.body[0].lineno > node.lineno:
                     bodies.update(
                         range(node.body[0].lineno - 1, node.end_lineno or node.lineno)

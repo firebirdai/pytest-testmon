@@ -209,7 +209,7 @@ class Reporting(Protocol):
 
 @dataclass(frozen=True)
 class Counts:
-    """Asked, shared, not shared by reason and observation batches sent; constant in size."""
+    """Asked, shared, not shared by reason and report batches sent; constant in size."""
 
     asked: int = 0
     shared: int = 0

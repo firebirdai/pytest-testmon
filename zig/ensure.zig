@@ -1,4 +1,4 @@
-//! A checkout read once, streaming, into a root and goals; then the facts under the ids the server lacks.
+//! A project read once, streaming, into a root and goals; then the facts under the ids the server lacks.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -39,7 +39,7 @@ pub const Walk = struct {
         var files = std.mem.tokenizeScalar(u8, test_files, '\n');
         while (files.next()) |file| {
             var none = [_]facts.Edge{};
-            const id = try self.keep(try facts.fact(arena, "question", .{
+            const id = try self.hold(try facts.fact(arena, "question", .{
                 .outputs = .{ .goals = "question-group" },
                 .parameters = .{ .file = file },
                 .phase = "discovery",
@@ -61,7 +61,7 @@ pub const Walk = struct {
         return .{ .role = role, .target = target, .address = facts.hex(role), .height = height };
     }
 
-    fn keep(self: *Walk, named: facts.Named, below: []const Id, height: u8) !Id {
+    fn hold(self: *Walk, named: facts.Named, below: []const Id, height: u8) !Id {
         try self.held.put(self.arena.allocator(), named.id, .{ .bytes = named.bytes, .below = below, .height = height });
         return named.id;
     }
@@ -75,7 +75,7 @@ pub const Walk = struct {
             .slot = slot,
             .type = kind,
         }, &none);
-        try inputs.append(arena, member(slot, try self.keep(named, &.{}, 0), 0));
+        try inputs.append(arena, member(slot, try self.hold(named, &.{}, 0), 0));
     }
 
     fn walk(self: *Walk, dir: std.fs.Dir, path: []const u8, left_out: *const std.StringHashMapUnmanaged(void), inputs: *std.ArrayList(Member)) !void {
@@ -131,7 +131,7 @@ pub const Walk = struct {
             }
         }
         const named = try facts.fact(arena, "group", .{ .count = members.len, .purpose = purpose }, edges.items);
-        return member("", try self.keep(named, below.items, height), height);
+        return member("", try self.hold(named, below.items, height), height);
     }
 
     fn find(self: *const Walk, line: []const u8) !Held {

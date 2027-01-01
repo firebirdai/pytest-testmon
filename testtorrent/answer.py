@@ -43,12 +43,12 @@ class Answerer:
     def piece(self, file: str, started: Sequence[Started], land: Land) -> None:
         """Fork this file's piece holder and land each answer as it arrives."""
         wanted = {s.question: s for s in started}
-        read, write = os.pipe()
+        read, sending = os.pipe()
         holder = os.fork()
         if holder == 0:
             os.close(read)
-            self._hold(file, frozenset(wanted), os.fdopen(write, "wb"))
-        os.close(write)
+            self._hold(file, frozenset(wanted), os.fdopen(sending, "wb"))
+        os.close(sending)
         try:
             with os.fdopen(read, "rb") as messages:
                 for message in _Stream(messages):
@@ -131,7 +131,7 @@ class Answerer:
                 if question in wanted:
                     _send(out, _died(question, "the call's process", code))
             return
-        ran, consumption = pickle.loads(data)  # its own forked child wrote it
+        ran, consumption = pickle.loads(data)  # from its own forked child
         if ids[1] in wanted:
             _send(out, _Shown(ran))
         for answer in _answers(ran, ids, consumption):

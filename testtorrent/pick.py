@@ -23,7 +23,7 @@ class Pick:
         self, page: Page, facts: Mapping[str, Question], busy: Collection[str]
     ) -> Piece | None:
         """One file's open questions; answered calls awaiting a clean-up come last."""
-        fresh: dict[str, list[Question]] = {}
+        unasked: dict[str, list[Question]] = {}
         uncovered: dict[str, list[Question]] = {}
         for listed in page.listed:
             question = facts.get(listed.question)
@@ -33,17 +33,17 @@ class Pick:
                 or question.rule not in _RULES
             ):
                 continue
-            files = fresh if listed.answer is None else uncovered
+            files = unasked if listed.answer is None else uncovered
             files.setdefault(str(question.parameters["file"]), []).append(question)
         tiers = (
-            [f for f, qs in fresh.items() if not any(q.id in busy for q in qs)],
-            [f for f, qs in fresh.items() if not all(q.id in busy for q in qs)],
-            list(fresh),
+            [f for f, qs in unasked.pairs() if not any(q.id in busy for q in qs)],
+            [f for f, qs in unasked.pairs() if not all(q.id in busy for q in qs)],
+            list(unasked),
         )
         for files in tiers:
             if files:
                 file = self._rng.choice(files)
-                return Piece(file, tuple(fresh[file]))
+                return Piece(file, tuple(unasked[file]))
         if uncovered:
             file = self._rng.choice(list(uncovered))
             return Piece(file, tuple(uncovered[file]))
@@ -53,9 +53,9 @@ class Pick:
         """Start each question about to be asked, at most 1,000 to a batch."""
         started: list[Started] = []
         for first in range(0, len(questions), 1000):
-            items = [(str(uuid.uuid4()), q) for q in questions[first : first + 1000]]
+            pairs = [(str(uuid.uuid4()), q) for q in questions[first : first + 1000]]
             self._batch += 1
-            started.extend(self._server.start(self._run, self._batch, items))
+            started.extend(self._server.start(self._run, self._batch, pairs))
         return started
 
 

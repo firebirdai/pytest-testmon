@@ -4,7 +4,7 @@ def name(fact: str) -> str:
     """Fact JSON {"kind","value","edges"} in; {"id": ..., "node": canonical JSON} out."""
 
 class Project:
-    """A checkout read once, streaming: holds ids and names, never file contents."""
+    """A project read once, streaming: holds ids and names, never file contents."""
 
     def __init__(self, directory: str, test_files: str, ignored: str) -> None:
         """`test_files` and `ignored`: paths from `directory`, one per line; `.git` is always left out."""

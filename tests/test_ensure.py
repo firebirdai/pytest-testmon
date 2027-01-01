@@ -20,7 +20,7 @@ type Step = Callable[[], tuple[Opened, int]]
 
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
-    """A checkout of its own content, so its root is new to the server."""
+    """A project of its own content, so its root is new to the server."""
     subprocess.run(["git", "init", "-q", tmp_path], check=True)
     (tmp_path / ".gitignore").write_text(".env\n")
     (tmp_path / ".env").write_text("SECRET=1\n")

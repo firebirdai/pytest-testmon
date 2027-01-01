@@ -61,14 +61,14 @@ def test_a_peer_takes_a_random_file_nobody_is_on_and_finishes_it_before_taking_a
 def test_a_peer_wants_the_question_facts_of_the_piece_it_picks() -> None:
     """A peer wants the question facts of the piece it picks."""
     # Failing: needs the real server and the other units
-    raise NotImplementedError("not written")
+    raise NotImplementedError("no body yet")
 
 
 # §2 table
 def test_a_peer_starts_the_piece_s_questions_to_tell_peers() -> None:
     """A peer starts the piece's questions to tell peers."""
     # Failing: needs the real server and the other units
-    raise NotImplementedError("not written")
+    raise NotImplementedError("no body yet")
 
 
 # §2 table; B14
@@ -98,7 +98,7 @@ def test_haves_are_hints_and_the_start_is_the_check_a_missed_have_costs_at_most_
 ):
     """Haves are hints and the start is the check: a missed have costs at most a duplicate start."""
     # Failing: needs the real server and the other units
-    raise NotImplementedError("not written")
+    raise NotImplementedError("no body yet")
 
 
 # §2 table
@@ -111,7 +111,7 @@ def test_when_every_open_question_has_been_started_a_peer_starts_one_anyway() ->
 def test_start_happens_only_per_question_asked() -> None:
     """Start happens only per question asked."""
     # Failing: needs the real server and the other units
-    raise NotImplementedError("not written")
+    raise NotImplementedError("no body yet")
 
 
 # §2 piece
@@ -120,4 +120,4 @@ def test_a_peer_works_the_open_questions_of_a_file_on_its_page_or_those_a_discov
 ):
     """A peer works the open questions of a file on its page, or those a discovery it just answered found."""
     # Failing: needs the real server and the other units
-    raise NotImplementedError("not written")
+    raise NotImplementedError("no body yet")

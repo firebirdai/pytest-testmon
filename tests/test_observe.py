@@ -68,15 +68,15 @@ def watched(root: Path) -> Watched:
                     os._exit(status)
             assert os.waitpid(child, 0)[1] == 0
             left.seek(0)
-            result: Consumption = pickle.load(left)
-        return result
+            ran: Consumption = pickle.load(left)
+        return ran
 
     return run
 
 
 def _slots(consumption: Consumption) -> dict[str, object]:
     assert consumption.not_shared is None, consumption.not_shared
-    return {str(entry["slot"]): entry.get("digest") for entry in consumption.consumed}
+    return {str(fact["slot"]): fact.get("digest") for fact in consumption.consumed}
 
 
 def _import_and_run() -> None:
@@ -105,9 +105,9 @@ def test_if_something_consumed_cannot_be_observed_reliably_the_answer_is_not_sha
     watched: Watched,
 ) -> None:
     """If something consumed cannot be observed reliably, the answer is not shared and the question is asked every time."""
-    result = watched(lambda: dict(os.environ))
-    assert result.not_shared
-    assert result.consumed == ()
+    ran = watched(lambda: dict(os.environ))
+    assert ran.not_shared
+    assert ran.consumed == ()
 
 
 # §5 observers
@@ -292,10 +292,10 @@ def test_a_thread_or_process_still_alive_when_the_answer_closes_means_the_answer
     watched: Watched,
 ) -> None:
     """A thread or process still alive when the answer closes means the answer is not shared; B12."""
-    result = watched(
+    ran = watched(
         lambda: threading.Thread(target=time.sleep, args=(30,), daemon=True).start()
     )
-    assert result.not_shared
+    assert ran.not_shared
 
 
 # §5 row

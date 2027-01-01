@@ -1,4 +1,4 @@
-"""Tests of plugin, each named by a sentence of the model or the README. Bodies are not written."""
+"""Tests of plugin, each named by a sentence of the model or the README. An empty body fails."""
 
 import importlib
 import re
@@ -31,9 +31,9 @@ def test_without_a_key_the_run_stops_and_says_which_variable_is_unset_b30(pytest
     """Without a key the run stops and says which variable is unset; B30."""
     monkeypatch.setenv("TESTTORRENT_URL", "http://server")
     monkeypatch.delenv("TESTTORRENT_API_KEY", raising=False)
-    result = pytester.runpytest_subprocess("--testtorrent")
-    assert result.ret == pytest.ExitCode.USAGE_ERROR
-    result.stdout.fnmatch_lines(["testtorrent: TESTTORRENT_API_KEY is unset"])
+    ran = pytester.runpytest_subprocess("--testtorrent")
+    assert ran.ret == pytest.ExitCode.USAGE_ERROR
+    ran.stdout.fnmatch_lines(["testtorrent: TESTTORRENT_API_KEY is unset"])
 
 
 # §5 two rules; B24
@@ -60,36 +60,36 @@ def test_a_found_test_produces_no_pytest_test_report_b1(pytester: pytest.Pyteste
 def test_a_test_that_ran_reports_its_own_outcome_even_if_a_peer_s_answer_landed_first_b24(pytester: pytest.Pytester) -> None:
     """A test that ran reports its own outcome, even if a peer's answer landed first; B24."""
     pytester.makepyfile("def test_a():\n    assert 1 == 2\n")
-    result = pytester.runpytest_subprocess("--testtorrent")
-    assert result.ret == pytest.ExitCode.TESTS_FAILED
-    result.stdout.fnmatch_lines(["*FAILED *::test_a (call)*"])
+    ran = pytester.runpytest_subprocess("--testtorrent")
+    assert ran.ret == pytest.ExitCode.TESTS_FAILED
+    ran.stdout.fnmatch_lines(["*FAILED *::test_a (call)*"])
 
 
 # §2 discovery
 def test_which_files_are_test_files_is_decided_by_pytest_s_own_configuration(pytester: pytest.Pytester, tmp_path_factory: pytest.TempPathFactory) -> None:
     """Which files are test files is decided by pytest's own configuration."""
-    ran = tmp_path_factory.mktemp("ran")
+    marks = tmp_path_factory.mktemp("marks")
     body = "import pathlib\ndef test_a():\n    pathlib.Path({!r}).touch()\n"
     pytester.makeini("[pytest]\npython_files = check_*.py\n")
-    pytester.makepyfile(check_one=body.format(str(ran / "check")))
-    pytester.makepyfile(test_two=body.format(str(ran / "test")))
+    pytester.makepyfile(check_one=body.format(str(marks / "check")))
+    pytester.makepyfile(test_two=body.format(str(marks / "test")))
     pytester.runpytest_subprocess("--testtorrent")
-    assert [path.name for path in ran.iterdir()] == ["check"]
+    assert [path.name for path in marks.iterdir()] == ["check"]
 
 
 # §2 answering
 def test_set_up_call_and_tear_down_go_through_pytest_s_own_protocols(pytester: pytest.Pytester, tmp_path_factory: pytest.TempPathFactory) -> None:
     """Set-up, call and tear-down go through pytest's own protocols."""
-    ran = tmp_path_factory.mktemp("ran")
+    marks = tmp_path_factory.mktemp("marks")
     pytester.makepyfile(
         "import pathlib\nimport pytest\n"
-        f"RAN = pathlib.Path({str(ran)!r})\n"
+        f"RAN = pathlib.Path({str(marks)!r})\n"
         "@pytest.fixture\ndef made():\n"
         "    (RAN / 'setup').touch()\n    yield\n    (RAN / 'teardown').touch()\n"
         "def test_a(made):\n    (RAN / 'call').touch()\n"
     )
     pytester.runpytest_subprocess("--testtorrent")
-    assert sorted(path.name for path in ran.iterdir()) == ["call", "setup", "teardown"]
+    assert sorted(path.name for path in marks.iterdir()) == ["call", "setup", "teardown"]
 
 
 # DECISIONS; RULES 11
@@ -104,9 +104,9 @@ def test_python_is_the_thin_pytest_entry_point_and_loop_only_the_root_walk_and_t
 def test_the_one_command_is_pytest_testtorrent(pytester: pytest.Pytester) -> None:
     """The one command is `pytest --testtorrent`."""
     pytester.makepyfile("def test_a():\n    assert True\n")
-    result = pytester.runpytest_subprocess("--testtorrent")
-    assert result.ret == pytest.ExitCode.OK
-    result.stdout.fnmatch_lines(["root: *", "questions: *", "* found, * asked (*)"])
+    ran = pytester.runpytest_subprocess("--testtorrent")
+    assert ran.ret == pytest.ExitCode.OK
+    ran.stdout.fnmatch_lines(["root: *", "questions: *", "* found, * asked (*)"])
 
 
 # §6; B27
@@ -116,6 +116,6 @@ def test_with_another_runner_asked_for_the_run_stops_and_says_to_drop_it_b27(pyt
         "def pytest_addoption(parser):\n"
         "    parser.addoption('--numprocesses', type=int)\n"
     )
-    result = pytester.runpytest_subprocess("--testtorrent", "--numprocesses=4")
-    assert result.ret == pytest.ExitCode.USAGE_ERROR
-    result.stdout.fnmatch_lines(["testtorrent: *drop -n"])
+    ran = pytester.runpytest_subprocess("--testtorrent", "--numprocesses=4")
+    assert ran.ret == pytest.ExitCode.USAGE_ERROR
+    ran.stdout.fnmatch_lines(["testtorrent: *drop -n"])

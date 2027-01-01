@@ -30,7 +30,7 @@ pub fn idOf(bytes: []const u8) Id {
     return std.fmt.bytesToHex(hash.finalResult(), .lower);
 }
 
-/// RFC 8785 as the server writes it: no floats, and keys sort by byte.
+/// RFC 8785 as the server does: no floats, and keys sort by byte.
 pub fn canonical(arena: Allocator, out: *std.Io.Writer, value: Value) !void {
     switch (value) {
         .null => try out.writeAll("null"),

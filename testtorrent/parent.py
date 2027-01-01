@@ -87,17 +87,17 @@ def _verdict(settings: Settings, session: Session, opened: Opened) -> int:
     failed = bool(before.failures)
     reasons: Counter[str] = Counter()
     asked = duplicates = new = 0
-    for peer, result in left:
-        if isinstance(result, Trouble):
-            session.say(terminal.failure(peer, result.question, result.reason))
+    for peer, left_with in left:
+        if isinstance(left_with, Trouble):
+            session.say(terminal.failure(peer, left_with.question, left_with.reason))
             failed = True
             continue
-        receipt = result.receipt
+        receipt = left_with.receipt
         asked += receipt.asked
-        duplicates += result.duplicates
-        new += result.new
+        duplicates += left_with.duplicates
+        new += left_with.new
         reasons.update(receipt.not_shared)
-        for trouble in (*result.troubles, *_unbalanced(receipt)):
+        for trouble in (*left_with.troubles, *_unbalanced(receipt)):
             session.say(terminal.failure(peer, trouble.question, trouble.reason))
             failed = True
     after = session.standing(opened)
@@ -152,13 +152,13 @@ def _swarm(
 def _child(session: Session, opened: Opened, leaving: IO[bytes]) -> None:
     status = 1
     try:
-        result: Left | Trouble
+        left_with: Left | Trouble
         try:
-            result = session.peer(opened)
+            left_with = session.peer(opened)
             status = 0
         except BaseException as error:
-            result = Trouble("", _reason(error))
-        pickle.dump(result, leaving)
+            left_with = Trouble("", _reason(error))
+        pickle.dump(left_with, leaving)
         leaving.flush()
         sys.stdout.flush()
     finally:
@@ -173,5 +173,5 @@ def _read(leaving: IO[bytes], status: int) -> Left | Trouble:
     if not data:
         reason = f"exited {status} without a completion or release receipt"
         return Trouble("", reason)
-    result: Left | Trouble = pickle.loads(data)  # its own forked child wrote it
-    return result
+    left_with: Left | Trouble = pickle.loads(data)  # from its own forked child
+    return left_with

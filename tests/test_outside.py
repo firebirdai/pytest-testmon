@@ -9,21 +9,21 @@ def test_a_peer_answers_each_bind_the_plan_lists_environment_names_package_versi
 ):
     """A peer answers each bind the plan lists: environment names, package versions and withheld files."""
     # Failing: needs the real server and the other units
-    raise NotImplementedError("not written")
+    raise NotImplementedError("no body yet")
 
 
 # §4 verbs; §8.4
 def test_bind_is_one_question_per_distinct_outside_name_used() -> None:
     """Bind is one question per distinct outside name used."""
     # Failing: needs the real server and the other units
-    raise NotImplementedError("not written")
+    raise NotImplementedError("no body yet")
 
 
 # DECISIONS 2
 def test_locale_and_time_zone_are_always_bound() -> None:
     """Locale and time zone are always bound."""
     # Failing: needs the real server and the other units
-    raise NotImplementedError("not written")
+    raise NotImplementedError("no body yet")
 
 
 # §2 table; server contract
@@ -32,14 +32,14 @@ def test_a_bind_answer_says_what_this_machine_has_as_a_digest_and_the_value_does
 ):
     """A bind answer says what this machine has, as a digest, and the value does not travel."""
     # Failing: needs the real server and the other units
-    raise NotImplementedError("not written")
+    raise NotImplementedError("no body yet")
 
 
 # §7 one file
 def test_one_changed_file_asks_one_split_if_a_test_read_a_part_of_it() -> None:
     """One changed file asks one split if a test read a part of it."""
     # Failing: needs the real server and the other units
-    raise NotImplementedError("not written")
+    raise NotImplementedError("no body yet")
 
 
 # §5 row
@@ -71,4 +71,4 @@ def test_outside_names_are_bound_before_the_questions_that_wait_on_them_are_read
 ):
     """Outside names are bound before the questions that wait on them are read."""
     # Failing: needs the real server and the other units
-    raise NotImplementedError("not written")
+    raise NotImplementedError("no body yet")

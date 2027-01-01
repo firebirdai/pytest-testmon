@@ -1,4 +1,4 @@
-"""Tests of parent, each named by a sentence of the model or the README. Bodies are not written."""
+"""Tests of parent, each named by a sentence of the model or the README. An empty body fails."""
 
 from pathlib import Path
 
