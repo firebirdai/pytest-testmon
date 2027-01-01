@@ -16,7 +16,7 @@ def test_content_fingerprint_selects_fixture_dependents(pytester, workers):
         from pathlib import Path
 
         import pytest
-        from testmon.file_inputs import record_file_glob
+        from testmon.consumption.files import record_file_glob
 
         @pytest.fixture(scope="session")
         def schema():
@@ -56,7 +56,8 @@ def test_directory_membership_selects_only_tests_that_read_it(pytester, workers)
     (entries / "first.yml").write_text("checks: true\n")
     pytester.makepyfile(
         test_workflows="""
-            from testmon.file_inputs import glob_paths, read_text
+            from testmon.consumption.files import glob_paths
+            from testmon.consumption.files import read_text
 
             def test_workflows_declare_the_checks():
                 for candidate in glob_paths("workflows", "*.yml"):
@@ -87,7 +88,8 @@ def test_collection_membership_cannot_hide_new_parameter_ids(pytester, workers):
     pytester.makepyfile(
         test_discovery="""
             import pytest
-            from testmon.file_inputs import glob_paths, read_text
+            from testmon.consumption.files import glob_paths
+            from testmon.consumption.files import read_text
 
             @pytest.mark.parametrize("workflow", glob_paths("workflows", "*.yml"), ids=lambda path: path.name)
             def test_workflow(workflow):

@@ -1,4 +1,4 @@
-"""Record file reads and flag inputs not represented by a Testmon graph."""
+"""Record file reads and flag inputs not represented by a TestTorrent graph."""
 
 import os
 import re
@@ -8,23 +8,31 @@ from contextvars import ContextVar
 from functools import lru_cache
 from inspect import currentframe
 from pathlib import Path
-
-from testmon.file_inputs import (
+from testmon.consumption.files import (
     FILE_INPUT_PREFIX,
     active_files,
     collect_import_inputs,
     file_identity,
     is_tracked_git_io,
+    projected_open,
     record_directory_scan,
     record_input,
 )
 from testmon.package_inputs import PACKAGE_PREFIX
+from testmon.read_guard import reading_input
+
 
 OPAQUE = FILE_INPUT_PREFIX + "/"
+
+
 IMPORT_LOADERS = ("importlib._bootstrap_external", "_frozen_importlib_external")
+
+
 RUNTIME_ROOTS = tuple(
     Path(prefix).resolve() for prefix in {sys.prefix, sys.base_prefix}
 )
+
+
 OPAQUE_EVENTS = frozenset(
     (
         "subprocess.Popen",
@@ -37,9 +45,19 @@ OPAQUE_EVENTS = frozenset(
         "sqlite3.connect",
     )
 )
+
+
 ALWAYS_RUN = re.compile(rb"^\s*#\s*testmon:\s*always-run\b", re.MULTILINE)
-reading_input = ContextVar("testmon_reading_input", default=False)
+
+
+opaque_causes: ContextVar[set[str] | None] = ContextVar(
+    "testmon_opaque_causes", default=None
+)
+
+
 audit_installed = False
+
+
 audit_enabled = False
 
 
@@ -49,6 +67,10 @@ def test_requires_execution(root: Path, name: str) -> bool:
         return ALWAYS_RUN.search((root / name).read_bytes()) is not None
     except OSError:
         return True
+
+
+# Set while the import recorder loads a module.
+recording_imports: ContextVar[bool] = ContextVar("testmon_imports", default=False)
 
 
 def _pytest_discovery_scan(event: str) -> bool:
@@ -64,6 +86,8 @@ def _pytest_discovery_scan(event: str) -> bool:
     if module not in IMPORT_LOADERS or caller.f_code.co_name != "_fill_cache":
         return False
     # FileFinder lists entire sys.path entries. The resolved import is the input.
+    if recording_imports.get():
+        return True
     entry = getattr(caller.f_locals.get("self"), "path", None)
     scope = active_files.get()
     if scope and entry in sys.path and not Path(entry).is_relative_to(scope[0]):
@@ -126,7 +150,7 @@ def audit(event: str, args: tuple[object, ...]) -> None:
     root, observed = scope
     if event in OPAQUE_EVENTS:
         if not is_tracked_git_io(event, args):
-            record_input(observed, OPAQUE, None)
+            record_opaque(observed, event)
         return
     if event in ("os.listdir", "os.scandir") and _pytest_discovery_scan(event):
         return
@@ -137,9 +161,11 @@ def audit(event: str, args: tuple[object, ...]) -> None:
     source = args[0]
     if not isinstance(source, (bytes, str, os.PathLike)):
         if not is_tracked_git_io(event, args):
-            record_input(observed, OPAQUE, None)
+            record_opaque(observed, f"{event}/descriptor")
         return
     path = Path(os.path.abspath(os.fsdecode(source)))
+    if event == "open" and str(path) == projected_open.get():
+        return
     if event == "open":
         if path.suffix in (".py", ".pyc") and _python_source_loader_read(path):
             return
@@ -151,10 +177,10 @@ def audit(event: str, args: tuple[object, ...]) -> None:
         if any(resolved.is_relative_to(runtime) for runtime in RUNTIME_ROOTS):
             return
         if not resolved.is_relative_to(root) or not path.is_relative_to(root):
-            record_input(observed, OPAQUE, None)
+            record_opaque(observed, f"{event}/outside-checkout")
             return
     except (OSError, RuntimeError, ValueError):
-        record_input(observed, OPAQUE, None)
+        record_opaque(observed, f"{event}/resolution")
         return
 
     token = reading_input.set(True)
@@ -165,9 +191,17 @@ def audit(event: str, args: tuple[object, ...]) -> None:
         else:
             record_directory_scan(path, scope)
     except OSError:
-        record_input(observed, OPAQUE, None)
+        record_opaque(observed, f"{event}/read-error")
     finally:
         reading_input.reset(token)
+
+
+def record_opaque(observed, cause: str) -> None:
+    """Record a scoped unresolved dependency and a path-free diagnostic category."""
+    reasons = opaque_causes.get()
+    if reasons is not None:
+        reasons.add(cause)
+    record_input(observed, OPAQUE, None)
 
 
 def enable_runtime_audit() -> Callable[[], None]:

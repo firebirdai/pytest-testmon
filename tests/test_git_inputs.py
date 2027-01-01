@@ -2,13 +2,9 @@ import subprocess
 
 import pytest
 
-from testmon.file_inputs import (
-    FILE_INPUT_PREFIX,
-    active_files,
-    git_tracked_paths,
-    input_identity,
-)
-from testmon.runtime_inputs import OPAQUE, enable_runtime_audit
+from testmon.consumption import FILE_INPUT_PREFIX, active_files, input_identity
+from testmon.consumption.files import git_tracked_paths
+from testmon.consumption import OPAQUE, enable_runtime_audit
 
 
 def test_git_membership_preserves_the_audit_for_unowned_subprocesses(tmp_path):

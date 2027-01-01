@@ -22,3 +22,10 @@ repos:
           tests/test_live_retention.py
           tests/test_v2_dependencies.py::test_worker_releases_sent_coverage_even_if_pytest_keeps_the_report
           tests/test_v2_session.py::test_first_upload_is_acknowledged_before_reading_the_tail
+
+      - id: lint-imports
+        name: Graph packages import only downwards
+        language: system
+        files: ^(testmon/.*\.py|pyproject\.toml)$
+        pass_filenames: false
+        entry: uv run --locked lint-imports

@@ -9,7 +9,7 @@ import pytest
 
 from testmon.db import DB
 from testmon.testmon_core import get_data_file_path
-from testmon.v2_session import SessionError, V2Session
+from testmon.http import ApiSession, SessionError
 
 pytest_plugins = ("pytester",)
 
@@ -100,16 +100,20 @@ def test_silent_server_times_out():
         silent.bind(("127.0.0.1", 0))
         silent.listen()
         url = f"http://127.0.0.1:{silent.getsockname()[1]}/"
-        with closing(V2Session(url, "k", timeout=0.2)) as client:
-            with pytest.raises(
-                SessionError, match="initiate_execution could not complete"
-            ):
-                client.initiate_execution()
+        with closing(ApiSession(url, "k", timeout=0.2)) as client:
+            with pytest.raises(SessionError, match="open_run could not complete"):
+                client.request(
+                    "PUT",
+                    "/v2/runs/fixture",
+                    {},
+                    operation="open_run",
+                    replayable=False,
+                )
 
         connection, _ = silent.accept()
         with connection:
             request = connection.recv(1000)
-            assert b"POST /v2/session " in request
+            assert b"PUT /v2/runs/fixture " in request
             assert b"x-api-key: k" in request.lower()
 
 

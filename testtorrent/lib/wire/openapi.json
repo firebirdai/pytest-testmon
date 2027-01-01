@@ -1,0 +1,4019 @@
+{
+  "info": {
+    "title": "TestMon Server API",
+    "description": "Share pytest observations and fingerprinted proofs across runs. The stock pytest-testmon client uses XML-RPC at POST /.",
+    "version": "1.9.0"
+  },
+  "components": {
+    "securitySchemes": {
+      "projectKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-api-key",
+        "description": "API key scoped to one project"
+      },
+      "operatorControl": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-api-key",
+        "description": "Local process-control capability; project keys are not accepted"
+      }
+    },
+    "schemas": {
+      "ProofManifest": {
+        "type": "object",
+        "required": [
+          "scope",
+          "fact",
+          "recipe",
+          "revision",
+          "classname",
+          "name",
+          "inputs"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fact": {
+            "type": "string",
+            "minLength": 1
+          },
+          "recipe": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "classname": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "inputs": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "digest"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ProofOutcome": {
+        "type": "object",
+        "required": [
+          "state",
+          "fingerprint",
+          "owner",
+          "evidence"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "claimed",
+              "joined",
+              "speculative",
+              "reused",
+              "certified"
+            ]
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "owner": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ProofError": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "RunId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+      },
+      "GraphObjectId": {
+        "type": "string",
+        "pattern": "^[a-f0-9]{64}$"
+      },
+      "Page": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {}
+          },
+          "meta": {
+            "type": "object",
+            "properties": {
+              "nextCursor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "nextCursor"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "additionalProperties": false,
+        "description": "Ordered page. nextCursor is null for an empty or final page. Page cursors are scoped to one snapshot and never serve as SSE event IDs."
+      },
+      "CollaborationProblem": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "format": "uri"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 599
+          },
+          "detail": {
+            "type": "string",
+            "minLength": 1
+          },
+          "errors": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "missing": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Page"
+              },
+              {
+                "properties": {
+                  "data": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/GraphObjectId"
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "eventCursor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "summary": {
+            "$ref": "#/components/schemas/PlanSummary"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail"
+        ],
+        "additionalProperties": false,
+        "description": "RFC 9457 Problem. The stable type URI and HTTP status drive program behavior."
+      },
+      "RunRequest": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "$ref": "#/components/schemas/GraphObjectId"
+          },
+          "goals": {
+            "$ref": "#/components/schemas/GraphObjectId"
+          },
+          "environment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "metadata": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "input",
+          "goals",
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "RunReceipt": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "input": {
+            "$ref": "#/components/schemas/GraphObjectId"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "syncing",
+              "active",
+              "finished",
+              "cancelled"
+            ]
+          },
+          "plan": {
+            "type": "string",
+            "minLength": 1
+          },
+          "eventCursor": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "run",
+          "input",
+          "state"
+        ],
+        "additionalProperties": false
+      },
+      "GraphEdge": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "$ref": "#/components/schemas/GraphObjectId"
+          }
+        },
+        "required": [
+          "role",
+          "target"
+        ],
+        "additionalProperties": false
+      },
+      "InputNodeValue": {
+        "type": "object",
+        "properties": {
+          "slot": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "type": "string",
+            "minLength": 1
+          },
+          "presence": {
+            "type": "string",
+            "enum": [
+              "present",
+              "absent"
+            ]
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "slot",
+          "type",
+          "presence"
+        ],
+        "additionalProperties": false,
+        "description": "A present input supplies digest. Absence has no digest. An unresolved input is not observed absence."
+      },
+      "GroupNodeValue": {
+        "type": "object",
+        "properties": {
+          "purpose": {
+            "type": "string",
+            "minLength": 1
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "purpose",
+          "count"
+        ],
+        "additionalProperties": false
+      },
+      "QuestionNodeValue": {
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ruleVersion": {
+            "type": "string",
+            "minLength": 1
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "discovery",
+              "setup",
+              "body",
+              "cleanup",
+              "aggregate",
+              "intermediate"
+            ]
+          },
+          "parameters": {
+            "type": "object"
+          },
+          "outputs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": [
+          "rule",
+          "ruleVersion",
+          "phase",
+          "parameters",
+          "outputs"
+        ],
+        "additionalProperties": false
+      },
+      "AnswerNodeValue": {
+        "type": "object",
+        "properties": {
+          "output": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "type": "string",
+            "minLength": 1
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "output",
+          "type",
+          "digest"
+        ],
+        "additionalProperties": false
+      },
+      "ObservationNodeValue": {
+        "type": "object",
+        "properties": {
+          "attempt": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail",
+              "inconclusive",
+              "withdrawn"
+            ]
+          }
+        },
+        "required": [
+          "attempt",
+          "generation",
+          "outcome"
+        ],
+        "additionalProperties": false
+      },
+      "GraphNode": {
+        "description": "Address this node with SHA-256 of UTF-8 proof-graph-v1, a zero byte, then RFC 8785 canonical JSON. Edge roles are unique and sorted. requires:<name> names an outstanding prerequisite question. A discovery observation may attach output:goals to a question-group answer with a value edge to the closed group. An observation includes declaration, question and dependencies edges. A withdrawal includes withdraws.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "input"
+              },
+              "value": {
+                "$ref": "#/components/schemas/InputNodeValue"
+              },
+              "edges": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GraphEdge"
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "value",
+              "edges"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "group"
+              },
+              "value": {
+                "$ref": "#/components/schemas/GroupNodeValue"
+              },
+              "edges": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GraphEdge"
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "value",
+              "edges"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "question"
+              },
+              "value": {
+                "$ref": "#/components/schemas/QuestionNodeValue"
+              },
+              "edges": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GraphEdge"
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "value",
+              "edges"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "answer"
+              },
+              "value": {
+                "$ref": "#/components/schemas/AnswerNodeValue"
+              },
+              "edges": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GraphEdge"
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "value",
+              "edges"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "observation"
+              },
+              "value": {
+                "$ref": "#/components/schemas/ObservationNodeValue"
+              },
+              "edges": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GraphEdge"
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "value",
+              "edges"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "GraphObject": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/GraphObjectId"
+          },
+          "node": {
+            "$ref": "#/components/schemas/GraphNode"
+          }
+        },
+        "required": [
+          "id",
+          "node"
+        ],
+        "additionalProperties": false
+      },
+      "ExchangeRequest": {
+        "type": "object",
+        "properties": {
+          "roots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GraphObjectId"
+            },
+            "maxItems": 1000
+          },
+          "have": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GraphObjectId"
+            },
+            "maxItems": 1000
+          },
+          "want": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GraphObjectId"
+            },
+            "maxItems": 1000
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GraphObject"
+            },
+            "maxItems": 1000
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 50
+          }
+        },
+        "required": [
+          "roots",
+          "have",
+          "want",
+          "objects"
+        ],
+        "additionalProperties": false
+      },
+      "ExchangeChange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "accepted",
+                  "need"
+                ]
+              },
+              "id": {
+                "$ref": "#/components/schemas/GraphObjectId"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "object"
+              },
+              "id": {
+                "$ref": "#/components/schemas/GraphObjectId"
+              },
+              "node": {
+                "$ref": "#/components/schemas/GraphNode"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "node"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "ExchangePage": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Page"
+          },
+          {
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ExchangeChange"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ExchangeReceipt": {
+        "type": "object",
+        "properties": {
+          "complete": {
+            "type": "boolean"
+          },
+          "changes": {
+            "$ref": "#/components/schemas/ExchangePage"
+          }
+        },
+        "required": [
+          "complete",
+          "changes"
+        ],
+        "additionalProperties": false
+      },
+      "PlanSummary": {
+        "type": "object",
+        "properties": {
+          "discover": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "blocked": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "runnable": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "satisfied": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "discover",
+          "blocked",
+          "runnable",
+          "satisfied",
+          "failed"
+        ],
+        "additionalProperties": false
+      },
+      "PlanFragment": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "$ref": "#/components/schemas/GraphObjectId"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "discover",
+              "blocked",
+              "runnable",
+              "satisfied",
+              "failed"
+            ]
+          },
+          "dependencies": {
+            "$ref": "#/components/schemas/GraphObjectId"
+          },
+          "answer": {
+            "$ref": "#/components/schemas/GraphObjectId"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/GraphObjectId"
+          },
+          "active": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "question",
+          "state",
+          "dependencies"
+        ],
+        "additionalProperties": false
+      },
+      "PlanChange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "upsert"
+              },
+              "question": {
+                "$ref": "#/components/schemas/GraphObjectId"
+              },
+              "fragment": {
+                "$ref": "#/components/schemas/PlanFragment"
+              }
+            },
+            "required": [
+              "type",
+              "question",
+              "fragment"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "remove"
+              },
+              "question": {
+                "$ref": "#/components/schemas/GraphObjectId"
+              }
+            },
+            "required": [
+              "type",
+              "question"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "PlanChangePage": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Page"
+          },
+          {
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PlanChange"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "PlanSnapshot": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "$ref": "#/components/schemas/GraphObjectId"
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "eventCursor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "changes": {
+            "$ref": "#/components/schemas/PlanChangePage"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/PlanSummary"
+          }
+        },
+        "required": [
+          "input",
+          "version",
+          "eventCursor",
+          "changes",
+          "summary"
+        ],
+        "additionalProperties": false
+      },
+      "PlanEvent": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "changes": {
+            "$ref": "#/components/schemas/PlanChangePage"
+          }
+        },
+        "required": [
+          "from",
+          "version",
+          "changes"
+        ],
+        "additionalProperties": false
+      },
+      "ActivityEvent": {
+        "type": "object",
+        "description": "Advisory hint that a peer started this pending question. The question stays runnable and the hint expires without changing evidence.",
+        "properties": {
+          "question": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "question",
+          "expiresAt"
+        ],
+        "additionalProperties": false
+      },
+      "TerminalEvent": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "finished",
+              "cancelled"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "additionalProperties": false
+      },
+      "AttemptBatch": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "attempt": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+                },
+                "question": {
+                  "$ref": "#/components/schemas/GraphObjectId"
+                }
+              },
+              "required": [
+                "attempt",
+                "question"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 1000,
+            "minItems": 1
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "AttemptReceipt": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "attempt": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+              },
+              "disposition": {
+                "const": "start"
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "attempt",
+              "disposition",
+              "generation"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "attempt": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+              },
+              "disposition": {
+                "type": "string",
+                "enum": [
+                  "already answered",
+                  "rediscover"
+                ]
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "attempt",
+              "disposition",
+              "generation"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "AttemptReceiptPage": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Page"
+          },
+          {
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AttemptReceipt"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ObservationBatch": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "attempt": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+                },
+                "generation": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "question": {
+                  "$ref": "#/components/schemas/GraphObjectId"
+                },
+                "evidence": {
+                  "$ref": "#/components/schemas/GraphObjectId"
+                }
+              },
+              "required": [
+                "attempt",
+                "generation",
+                "question",
+                "evidence"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 1000,
+            "minItems": 1
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "ObservationReceipt": {
+        "type": "object",
+        "properties": {
+          "attempt": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphObjectId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "superseded",
+              "rediscover"
+            ]
+          }
+        },
+        "required": [
+          "attempt",
+          "decision",
+          "disposition"
+        ],
+        "additionalProperties": false
+      },
+      "ObservationReceiptPage": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Page"
+          },
+          {
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ObservationReceipt"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "CompletionRequest": {
+        "type": "object",
+        "properties": {
+          "eventCursor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "finalBatch": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail"
+            ]
+          }
+        },
+        "required": [
+          "eventCursor",
+          "finalBatch",
+          "outcome"
+        ],
+        "additionalProperties": false
+      },
+      "CompletionReceipt": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "eventCursor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "summary": {
+            "$ref": "#/components/schemas/PlanSummary"
+          }
+        },
+        "required": [
+          "run",
+          "outcome",
+          "version",
+          "eventCursor",
+          "summary"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "openapi": "3.1.2",
+  "paths": {
+    "/livez": {
+      "get": {
+        "operationId": "getLivez",
+        "summary": "Check process liveness",
+        "tags": [
+          "Health"
+        ]
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "getReadyz",
+        "summary": "Check server readiness",
+        "tags": [
+          "Health"
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "security": [
+          {
+            "operatorControl": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "pid",
+                    "instance_id",
+                    "requests",
+                    "failures",
+                    "pending_requests",
+                    "queued_bytes",
+                    "worker_failed",
+                    "read_workers"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "pid": {
+                      "type": "integer"
+                    },
+                    "instance_id": {
+                      "type": "string"
+                    },
+                    "requests": {
+                      "type": "integer"
+                    },
+                    "failures": {
+                      "type": "integer"
+                    },
+                    "pending_requests": {
+                      "type": "integer"
+                    },
+                    "queued_bytes": {
+                      "type": "integer"
+                    },
+                    "worker_failed": {
+                      "type": "boolean"
+                    },
+                    "read_workers": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Response for status 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Response for status 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "pid",
+                    "instance_id",
+                    "requests",
+                    "failures",
+                    "pending_requests",
+                    "queued_bytes",
+                    "worker_failed",
+                    "read_workers"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "pid": {
+                      "type": "integer"
+                    },
+                    "instance_id": {
+                      "type": "string"
+                    },
+                    "requests": {
+                      "type": "integer"
+                    },
+                    "failures": {
+                      "type": "integer"
+                    },
+                    "pending_requests": {
+                      "type": "integer"
+                    },
+                    "queued_bytes": {
+                      "type": "integer"
+                    },
+                    "worker_failed": {
+                      "type": "boolean"
+                    },
+                    "read_workers": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "getHealth",
+        "summary": "Read operator health details",
+        "tags": [
+          "Health"
+        ]
+      }
+    },
+    "/api/status": {
+      "get": {
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "project",
+                    "status",
+                    "runs",
+                    "namespaces",
+                    "server_time"
+                  ],
+                  "properties": {
+                    "project": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "slug",
+                        "name"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "integer"
+                        },
+                        "slug": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "status": {
+                      "type": "object",
+                      "required": [
+                        "namespaces",
+                        "executions",
+                        "observations",
+                        "completed_tests",
+                        "schema_version",
+                        "snapshots",
+                        "results",
+                        "pruned_executions",
+                        "detailed_finished_executions"
+                      ],
+                      "properties": {
+                        "namespaces": {
+                          "type": "integer"
+                        },
+                        "executions": {
+                          "type": "integer"
+                        },
+                        "observations": {
+                          "type": "integer"
+                        },
+                        "completed_tests": {
+                          "type": "integer"
+                        },
+                        "schema_version": {
+                          "type": "integer"
+                        },
+                        "snapshots": {
+                          "type": "integer"
+                        },
+                        "results": {
+                          "type": "integer"
+                        },
+                        "pruned_executions": {
+                          "type": "integer"
+                        },
+                        "detailed_finished_executions": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "namespace_id",
+                          "environment",
+                          "metadata",
+                          "created_at",
+                          "finished_at",
+                          "duration",
+                          "last_seen_at",
+                          "activity",
+                          "completed_tests",
+                          "failed_tests",
+                          "total_tests",
+                          "pruned"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "namespace_id": {
+                            "type": "integer"
+                          },
+                          "environment": {
+                            "type": "string"
+                          },
+                          "metadata": {
+                            "additionalProperties": true,
+                            "type": "object",
+                            "properties": {
+                              "project_root": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "project_identity": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "source_sha": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "git_head_sha": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "agent_name": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "agent_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "worktree": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "created_at": {
+                            "type": "string"
+                          },
+                          "finished_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "duration": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "last_seen_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "activity": {
+                            "additionalProperties": true,
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "pid": {
+                                "type": "integer"
+                              },
+                              "hostname": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "completed_tests": {
+                            "type": "integer"
+                          },
+                          "failed_tests": {
+                            "type": "integer"
+                          },
+                          "total_tests": {
+                            "type": "integer"
+                          },
+                          "pruned": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    },
+                    "namespaces": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "environment",
+                          "python",
+                          "package_fingerprint",
+                          "packages",
+                          "completed_tests"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "environment": {
+                            "type": "string"
+                          },
+                          "python": {
+                            "type": "string"
+                          },
+                          "package_fingerprint": {
+                            "pattern": "^[a-f0-9]{12}$",
+                            "type": "string"
+                          },
+                          "packages": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "completed_tests": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "server_time": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Response for status 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Response for status 429",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Response for status 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "getApiStatus",
+        "summary": "Read test run status",
+        "tags": [
+          "Dashboard"
+        ]
+      }
+    },
+    "/v2/proofs/health": {
+      "get": {
+        "deprecated": true,
+        "operationId": "getV2ProofsHealth",
+        "summary": "Check proof storage readiness",
+        "tags": [
+          "Health"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Proof storage is ready.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Project API key missing, invalid, or revoked."
+          },
+          "404": {
+            "description": "The shared proof API is disabled."
+          },
+          "429": {
+            "description": "Authentication rate limited.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "example": 1
+              }
+            }
+          },
+          "503": {
+            "description": "The shared proof API or datastore is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/proofs/plan": {
+      "post": {
+        "deprecated": true,
+        "operationId": "postV2ProofsPlan",
+        "summary": "Plan a batch of proof requests",
+        "tags": [
+          "Shared proofs"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "owner",
+                  "manifests"
+                ],
+                "properties": {
+                  "owner": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "manifests": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "items": {
+                      "$ref": "#/components/schemas/ProofManifest"
+                    }
+                  },
+                  "speculate": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              },
+              "example": {
+                "owner": "ci-run-42",
+                "manifests": [
+                  {
+                    "scope": "python-3.11",
+                    "fact": "example.test",
+                    "recipe": "pytest",
+                    "revision": "main",
+                    "classname": "test_example",
+                    "name": "test_greeting",
+                    "inputs": [
+                      {
+                        "path": "test_example.py",
+                        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One decision per manifest, in request order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "items": {
+                    "$ref": "#/components/schemas/ProofOutcome"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request or invalid proof inputs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Project API key missing, invalid, or revoked."
+          },
+          "404": {
+            "description": "The shared proof API is disabled."
+          },
+          "413": {
+            "description": "Request body exceeds 4 MiB."
+          },
+          "429": {
+            "description": "Authentication rate limited.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "example": 1
+              }
+            }
+          },
+          "502": {
+            "description": "An upstream proof operation failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The shared proof API or datastore is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/proofs/certify": {
+      "post": {
+        "deprecated": true,
+        "operationId": "postV2ProofsCertify",
+        "summary": "Publish a test proof",
+        "tags": [
+          "Shared proofs"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "owner",
+                  "manifest",
+                  "junit"
+                ],
+                "properties": {
+                  "owner": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "manifest": {
+                    "$ref": "#/components/schemas/ProofManifest"
+                  },
+                  "junit": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "example": {
+                "owner": "ci-run-42",
+                "manifest": {
+                  "scope": "python-3.11",
+                  "fact": "example.test",
+                  "recipe": "pytest",
+                  "revision": "main",
+                  "classname": "test_example",
+                  "name": "test_greeting",
+                  "inputs": [
+                    {
+                      "path": "test_example.py",
+                      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    }
+                  ]
+                },
+                "junit": "<testsuite><testcase classname=\"test_example\" name=\"test_greeting\"/></testsuite>"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Certification or existing reusable result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofOutcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request or invalid proof inputs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Project API key missing, invalid, or revoked."
+          },
+          "404": {
+            "description": "The shared proof API is disabled."
+          },
+          "409": {
+            "description": "The claim is missing, belongs to another owner, or was withdrawn.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds 4 MiB."
+          },
+          "422": {
+            "description": "The JUnit report cannot certify the test.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Authentication rate limited.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "example": 1
+              }
+            }
+          },
+          "502": {
+            "description": "An upstream proof operation failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The shared proof API or datastore is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/proofs/certify-batch": {
+      "post": {
+        "deprecated": true,
+        "operationId": "postV2ProofsCertifyBatch",
+        "summary": "Publish a batch of test proofs",
+        "description": "Accepts an owner and up to 64 certificates containing manifest and junit. Returns an ordered array with an outcome or an error for each certificate. Every item uses the authenticated project and existing ownership and failure withdrawal rules.",
+        "tags": [
+          "Shared proofs"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "owner",
+                  "certificates"
+                ],
+                "properties": {
+                  "owner": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "certificates": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "manifest",
+                        "junit"
+                      ],
+                      "properties": {
+                        "manifest": {
+                          "$ref": "#/components/schemas/ProofManifest"
+                        },
+                        "junit": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "example": {
+                "owner": "ci-run-42",
+                "certificates": [
+                  {
+                    "manifest": {
+                      "scope": "python-3.11",
+                      "fact": "example.test",
+                      "recipe": "pytest",
+                      "revision": "main",
+                      "classname": "test_example",
+                      "name": "test_greeting",
+                      "inputs": [
+                        {
+                          "path": "test_example.py",
+                          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                        }
+                      ]
+                    },
+                    "junit": "<testsuite><testcase classname=\"test_example\" name=\"test_greeting\"/></testsuite>"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One certification outcome or error per input.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "outcome",
+                      "error"
+                    ],
+                    "properties": {
+                      "outcome": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/ProofOutcome"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request or invalid proof inputs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Project API key missing, invalid, or revoked."
+          },
+          "404": {
+            "description": "The shared proof API is disabled."
+          },
+          "413": {
+            "description": "Request body exceeds 4 MiB."
+          },
+          "429": {
+            "description": "Authentication rate limited.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "example": 1
+              }
+            }
+          },
+          "502": {
+            "description": "An upstream proof operation failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The shared proof API or datastore is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/proofs/lookup": {
+      "post": {
+        "deprecated": true,
+        "operationId": "postV2ProofsLookup",
+        "summary": "Find published proofs by input manifest",
+        "description": "Accepts a batch of manifests and returns the fingerprint and current evidence for each input in order. Evidence is null for an absent or withdrawn proof. The reader's project must have a configured binding.",
+        "tags": [
+          "Shared proofs"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "manifests"
+                ],
+                "properties": {
+                  "manifests": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "items": {
+                      "$ref": "#/components/schemas/ProofManifest"
+                    }
+                  }
+                }
+              },
+              "example": {
+                "manifests": [
+                  {
+                    "scope": "python-3.11",
+                    "fact": "example.test",
+                    "recipe": "pytest",
+                    "revision": "main",
+                    "classname": "test_example",
+                    "name": "test_greeting",
+                    "inputs": [
+                      {
+                        "path": "test_example.py",
+                        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One fingerprint and optional evidence digest per manifest.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "fingerprint",
+                      "evidence"
+                    ],
+                    "properties": {
+                      "fingerprint": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "evidence": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request or invalid proof inputs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Project API key missing, invalid, or revoked."
+          },
+          "403": {
+            "description": "The reader has no publisher binding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The shared proof API is disabled."
+          },
+          "413": {
+            "description": "Request body exceeds 4 MiB."
+          },
+          "429": {
+            "description": "Authentication rate limited.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "example": 1
+              }
+            }
+          },
+          "502": {
+            "description": "An upstream proof operation failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The shared proof API or datastore is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/proofs/watch": {
+      "post": {
+        "deprecated": true,
+        "operationId": "postV2ProofsWatch",
+        "description": "Streams available proofs for a batch of fingerprints. Set published to true to read from the publisher linked to the authenticated project.",
+        "summary": "Watch for matching test proofs",
+        "tags": [
+          "Shared proofs"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "fingerprints"
+                ],
+                "properties": {
+                  "fingerprints": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "uniqueItems": true
+                  },
+                  "published": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              },
+              "example": {
+                "fingerprints": [
+                  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A stream of proof events. Each event contains a fingerprint, owner, and evidence digest.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request or invalid proof inputs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Project API key missing, invalid, or revoked."
+          },
+          "403": {
+            "description": "Published proof reads require a publisher binding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The shared proof API is disabled."
+          },
+          "413": {
+            "description": "Request body exceeds 4 MiB."
+          },
+          "429": {
+            "description": "Authentication rate limited.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "example": 1
+              }
+            }
+          },
+          "502": {
+            "description": "An upstream proof operation failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The shared proof API or datastore is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/live": {
+      "get": {
+        "operationId": "upgradeDashboardLive",
+        "summary": "Subscribe to dashboard updates",
+        "tags": [
+          "Dashboard"
+        ],
+        "description": "Upgrade to the authenticated dashboard WebSocket. The first message supplies the project key and subscription request. Unauthorized subscriptions close with code 4401.",
+        "responses": {
+          "101": {
+            "description": "WebSocket upgrade accepted"
+          },
+          "400": {
+            "description": "WebSocket upgrade required"
+          },
+          "403": {
+            "description": "Origin does not match this dashboard"
+          },
+          "404": {
+            "description": "Dashboard assets are unavailable"
+          }
+        }
+      }
+    },
+    "/v2/session": {
+      "post": {
+        "operationId": "callSession",
+        "summary": "Call a test session method",
+        "tags": [
+          "Client sessions"
+        ],
+        "description": "Send JSON-RPC 2.0 requests for registration, selection, scheduling and observations. live_work takes [execution_id, active_nodeids, candidate_nodeids] and returns candidate IDs active in another execution of this project and environment. Each list holds up to 128 strings. Each call replaces the previous announcement for five seconds. Busy IDs only influence scheduling. Use live_test_inputs with [execution_id, candidate_nodeids] to check completed observations against local inputs. A valid call can return a JSON-RPC error in the body.",
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "jsonrpc",
+                  "id",
+                  "method"
+                ],
+                "properties": {
+                  "jsonrpc": {
+                    "const": "2.0"
+                  },
+                  "id": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ]
+                  },
+                  "method": {
+                    "type": "string"
+                  },
+                  "params": {
+                    "type": "array",
+                    "items": {}
+                  }
+                }
+              },
+              "example": {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "filenames",
+                "params": [
+                  42
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-RPC result or fault",
+            "content": {
+              "application/json": {
+                "example": {
+                  "jsonrpc": "2.0",
+                  "id": 1,
+                  "result": [
+                    "example.py"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request body missing"
+          },
+          "401": {
+            "description": "Project key missing or invalid"
+          },
+          "429": {
+            "description": "Authentication rate limited"
+          },
+          "503": {
+            "description": "Session temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/v2/runs/{run}": {
+      "put": {
+        "operationId": "openRun",
+        "summary": "Open a collaborative run",
+        "description": "Pin the source, goals and environment by immutable identity. An unknown input starts syncing.",
+        "tags": [
+          "Collaboration"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            },
+            "description": "Opaque run ID generated by the controller."
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Run created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunReceipt"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "URI of the created resource",
+                "schema": {
+                  "type": "string",
+                  "format": "uri-reference"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Identical retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid syntax, identifiers or pagination parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid project key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Project key lacks the required role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource is absent or outside the project and graph scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The project-key admission limit was reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The collaboration service or its datastore is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting write, incomplete graph or unresolved completion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The 1 MiB request, 128 KiB object or 1,000-item batch limit was exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid graph or observation semantics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunRequest"
+              },
+              "examples": {
+                "syncing": {
+                  "value": {
+                    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "goals": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "environment": "linux-py313",
+                    "metadata": {
+                      "revision": "example"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "cancelRun",
+        "summary": "Cancel a run",
+        "description": "Release this run and its leases. Shared observations remain available. A finished run cannot be cancelled.",
+        "tags": [
+          "Collaboration"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            },
+            "description": "Opaque run ID generated by the controller."
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Run cancelled or already cancelled"
+          },
+          "400": {
+            "description": "Invalid syntax, identifiers or pagination parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid project key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Project key lacks the required role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource is absent or outside the project and graph scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The project-key admission limit was reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The collaboration service or its datastore is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting write, incomplete graph or unresolved completion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/runs/{run}/exchanges": {
+      "post": {
+        "operationId": "exchangeGraph",
+        "summary": "Exchange missing graph objects",
+        "description": "Send bounded roots and objects, and request reachable objects. Use the returned continuation with the same root and filters. Possession alone establishes no answer.",
+        "tags": [
+          "Collaboration"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            },
+            "description": "Opaque run ID generated by the controller."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current exchange frontier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExchangeReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid syntax, identifiers or pagination parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid project key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Project key lacks the required role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource is absent or outside the project and graph scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The project-key admission limit was reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The collaboration service or its datastore is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting write, incomplete graph or unresolved completion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Expired history position",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The 1 MiB request, 128 KiB object or 1,000-item batch limit was exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid graph or observation semantics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExchangeRequest"
+              },
+              "examples": {
+                "announce": {
+                  "value": {
+                    "roots": [
+                      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                    ],
+                    "have": [],
+                    "want": [],
+                    "objects": []
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/runs/{run}/plan": {
+      "get": {
+        "operationId": "readPlan",
+        "summary": "Read a consistent plan page",
+        "description": "Initial pages contain the current work. Since a version, pages contain changed fragments and removals. The returned event cursor belongs to the same snapshot.",
+        "tags": [
+          "Collaboration"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            },
+            "description": "Opaque run ID generated by the controller."
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Opaque version to compare against."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 50
+            },
+            "description": "Maximum entries in the page."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Opaque page continuation for this run, snapshot, and filters."
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Quoted previously read plan version."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Plan page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanSnapshot"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Quoted current plan version",
+                "schema": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Conditional read is unchanged",
+            "headers": {
+              "ETag": {
+                "description": "Quoted current plan version",
+                "schema": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid syntax, identifiers or pagination parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid project key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Project key lacks the required role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource is absent or outside the project and graph scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The project-key admission limit was reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The collaboration service or its datastore is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting write, incomplete graph or unresolved completion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Expired history position",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/runs/{run}/events": {
+      "get": {
+        "operationId": "followRun",
+        "summary": "Follow a runs plan changes",
+        "description": "Open one SSE stream per controller. Last-Event-ID takes precedence over after. A plan event carries PlanEvent, activity carries ActivityEvent, terminal carries TerminalEvent, reset requests a fresh plan, and error carries CollaborationProblem.",
+        "tags": [
+          "Collaboration"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            },
+            "description": "Opaque run ID generated by the controller."
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Cursor from an initial plan read."
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Last applied event ID."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resumable Server-Sent Events",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "id: event-cursor-2\nevent: plan\ndata: {\"from\":\"p1\",\"version\":\"p2\",\"changes\":{\"data\":[],\"meta\":{\"nextCursor\":null}}}\n\n"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid syntax, identifiers or pagination parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid project key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Project key lacks the required role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource is absent or outside the project and graph scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The project-key admission limit was reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The collaboration service or its datastore is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting write, incomplete graph or unresolved completion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Expired history position",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/runs/{run}/attempts/{batch}": {
+      "put": {
+        "operationId": "reserveAttempts",
+        "summary": "Reserve an attempt batch",
+        "description": "Record issued order without claiming exclusive execution. A new collection starts at batch 1. Identical retries return the original complete receipt page.",
+        "tags": [
+          "Collaboration"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            },
+            "description": "Opaque run ID generated by the controller."
+          },
+          {
+            "name": "batch",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "description": "Positive contiguous sequence scoped to this run and collection."
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Attempts reserved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttemptReceiptPage"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "URI of the created resource",
+                "schema": {
+                  "type": "string",
+                  "format": "uri-reference"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Identical retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttemptReceiptPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid syntax, identifiers or pagination parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid project key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Project key lacks the required role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource is absent or outside the project and graph scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The project-key admission limit was reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The collaboration service or its datastore is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting write, incomplete graph or unresolved completion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The 1 MiB request, 128 KiB object or 1,000-item batch limit was exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid graph or observation semantics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttemptBatch"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/runs/{run}/observations/{batch}": {
+      "put": {
+        "operationId": "contributeObservations",
+        "summary": "Contribute an observation batch",
+        "description": "Validate and commit the whole batch. A result can refine its reserved question. A newer failure prevents an older pass from satisfying a question.",
+        "tags": [
+          "Collaboration"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            },
+            "description": "Opaque run ID generated by the controller."
+          },
+          {
+            "name": "batch",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "description": "Positive contiguous sequence scoped to this run and collection."
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Observations committed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationReceiptPage"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "URI of the created resource",
+                "schema": {
+                  "type": "string",
+                  "format": "uri-reference"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Identical retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationReceiptPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid syntax, identifiers or pagination parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid project key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Project key lacks the required role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource is absent or outside the project and graph scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The project-key admission limit was reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The collaboration service or its datastore is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting write, incomplete graph or unresolved completion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The 1 MiB request, 128 KiB object or 1,000-item batch limit was exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid graph or observation semantics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObservationBatch"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/runs/{run}/completion": {
+      "put": {
+        "operationId": "completeRun",
+        "summary": "Complete a run",
+        "description": "Reconcile the last observation batch and current required obligations atomically. A failed required cleanup fails the aggregate. Failure is a domain outcome.",
+        "tags": [
+          "Collaboration"
+        ],
+        "security": [
+          {
+            "projectKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            },
+            "description": "Opaque run ID generated by the controller."
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Quoted plan version being completed."
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Terminal receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompletionReceipt"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "URI of the created resource",
+                "schema": {
+                  "type": "string",
+                  "format": "uri-reference"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Identical retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompletionReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid syntax, identifiers or pagination parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid project key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Project key lacks the required role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource is absent or outside the project and graph scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The project-key admission limit was reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The collaboration service or its datastore is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retry",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting write, incomplete graph or unresolved completion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Stale plan version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The 1 MiB request, 128 KiB object or 1,000-item batch limit was exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid graph or observation semantics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "Missing required If-Match precondition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationProblem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompletionRequest"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "Health"
+    },
+    {
+      "name": "Dashboard"
+    },
+    {
+      "name": "Client sessions"
+    },
+    {
+      "name": "Collaboration"
+    },
+    {
+      "name": "Shared proofs"
+    }
+  ]
+}

@@ -15,11 +15,11 @@ from typing import TypedDict
 import pytest
 
 from testmon.common import DepsNOutcomes
-from testmon.file_inputs import input_identity, is_explicit_input
+from testmon.consumption import input_identity, is_explicit_input
 from testmon.process_code import read_source_sha
-from testmon.runtime_inputs import test_requires_execution
+from testmon.consumption import test_requires_execution
 from testmon.testmon_core import TEST_BATCH_SIZE
-from testmon.v2_session import SessionError, V2Session, result_batches
+from testmon.http import ApiSession, SessionError, result_batches
 
 LOG = logging.getLogger(__name__)
 LOOKUP_SIZE = 128
@@ -96,7 +96,7 @@ def matching_results(
 class LiveResults:
     def __init__(
         self,
-        session: V2Session,
+        session: ApiSession,
         execution: int,
         root: Path,
         reuse_veto: Callable[[str], bool],

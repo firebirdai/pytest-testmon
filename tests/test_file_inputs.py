@@ -11,13 +11,13 @@ def test_exact_file_and_missing_input_selection(pytester, workers):
     values.write_text("registry: ghcr.io\n")
     pytester.makepyfile(
         test_values="""
-            from testmon.file_inputs import read_text
+            from testmon.consumption.files import read_text
 
             def test_registry():
                 assert read_text("values.yaml") == "registry: ghcr.io\\n"
         """,
         test_optional="""
-            from testmon.file_inputs import read_text
+            from testmon.consumption.files import read_text
 
             def test_local_override():
                 try:
@@ -52,7 +52,7 @@ def test_cached_module_fixture_inputs_select_all_consumers(pytester, workers, dy
     values.write_text("runner: enigma\n")
     fixture = """
         import pytest
-        from testmon.file_inputs import read_text
+        from testmon.consumption.files import read_text
 
         @pytest.fixture(scope="module")
         def loaded_runner():

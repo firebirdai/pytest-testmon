@@ -36,18 +36,40 @@ class SharedAssignment(TypedDict):
     owners: dict[str, int]
 
 
-def can_share_collection(config: pytest.Config) -> bool:
+def homogeneous_local_workers(specs: Sequence[XSpec]) -> bool:
+    def settings(spec):
+        return {
+            key: value
+            for key, value in vars(spec).items()
+            if key not in {"_spec", "id"}
+        }
+
+    return bool(specs) and all(
+        spec.popen
+        and not (spec.via or spec.python or spec.chdir or spec.env)
+        and settings(spec) == settings(specs[0])
+        for spec in specs
+    )
+
+
+def can_share_collection(
+    config: pytest.Config, *, explicit_files: bool = False
+) -> bool:
     paths = [
-        (config.invocation_params.dir / argument).resolve() for argument in config.args
+        (config.invocation_params.dir / path).resolve()
+        for path in (
+            argument.partition("::")[0] if explicit_files else argument
+            for argument in config.args
+        )
     ]
     specs = [XSpec(spec) for spec in parse_tx_spec_config(config)]
     return (
         len(specs) > 1
+        and homogeneous_local_workers(specs)
         and all(
-            spec.popen and not (spec.via or spec.python or spec.chdir) for spec in specs
-        )
-        and all(
-            path.is_dir() and path.is_relative_to(config.rootpath) for path in paths
+            path.is_relative_to(config.rootpath)
+            and (path.is_dir() or (explicit_files and path.is_file()))
+            for path in paths
         )
         and not config.getoption("pyargs", default=False)
         and not config.getoption("lf", default=False)
@@ -135,6 +157,12 @@ class SharedCollectionWorker:
     def __init__(self, assignment: SharedAssignment) -> None:
         self.assignment = assignment
 
+    def owns(self, path: str) -> bool:
+        owner = self.assignment["owners"].get(path)
+        if owner is None:
+            owner = default_owner(path, self.assignment["width"])
+        return owner == self.assignment["slot"]
+
     @pytest.hookimpl(tryfirst=True)
     def pytest_ignore_collect(
         self, collection_path: Path, config: pytest.Config
@@ -145,10 +173,7 @@ class SharedCollectionWorker:
         ):
             return None
         path = collection_path.relative_to(config.rootpath).as_posix()
-        slot = self.assignment["owners"].get(path)
-        if slot is None:
-            slot = default_owner(path, self.assignment["width"])
-        return True if slot != self.assignment["slot"] else None
+        return True if not self.owns(path) else None
 
 
 class CollectionSafety:
@@ -515,7 +540,7 @@ class ShardedLoadFile(LoadFileScheduling):
         inflight = self.inflight[node]
         indexes = []
         while pending and len(inflight) < self.LOOKAHEAD:
-            case = pending.popleft()
+            case = self._take_pending(node, pending)
             if self.events and self.events.reuse_before_dispatch(case):
                 self.finished.add(case)
                 continue
@@ -527,6 +552,9 @@ class ShardedLoadFile(LoadFileScheduling):
             node.send_runtest_some(indexes)
         if not self.planning and not pending:
             node.shutdown()
+
+    def _take_pending(self, node: WorkerController, pending: deque[str]) -> str:
+        return pending.popleft()
 
     def mark_test_complete(
         self, node: WorkerController, item_index: int, duration: float = 0

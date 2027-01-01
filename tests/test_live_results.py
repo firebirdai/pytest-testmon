@@ -3,10 +3,11 @@ from typing import Literal
 
 import pytest
 
-from testmon.file_inputs import FILE_INPUT_PREFIX, active_files, file_identity
+from testmon.consumption import FILE_INPUT_PREFIX, active_files, file_identity
 from testmon.live_results import CompletedObservations, matching_results
 from testmon.process_code import read_source_sha
-from testmon.runtime_inputs import OPAQUE, audit, enable_runtime_audit
+from testmon.consumption import OPAQUE, enable_runtime_audit
+from testmon.consumption.runtime import audit
 
 
 def row(case, fingerprint, verdict, path, contents):
@@ -200,7 +201,7 @@ def test_live_scheduler_reports_assigned_lookahead_and_unassigned_candidates():
 
 def test_live_work_bounds_reports_and_expired_or_failed_advice_is_unusable(tmp_path):
     from testmon.live_results import LOOKUP_SIZE, LiveResults
-    from testmon.v2_session import SessionError
+    from testmon.http import SessionError
 
     active = [f"test_running.py::test_{index}" for index in range(LOOKUP_SIZE + 1)]
     candidates = [f"test_other.py::test_{index}" for index in range(LOOKUP_SIZE + 1)]

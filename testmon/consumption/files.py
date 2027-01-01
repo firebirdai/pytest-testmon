@@ -1,21 +1,38 @@
 """Explicit file dependencies for tests that read data outside Python coverage."""
 
+import json
+import os
+import stat
+import subprocess
 from contextvars import ContextVar
 from fnmatch import fnmatchcase
 from hashlib import sha256
 from inspect import currentframe
-import json
-import os
 from pathlib import Path
-import stat
-import subprocess
-
+from testmon.consumption.observed import FileSnapshot, observe_json_property
 from testmon.package_inputs import PACKAGE_PREFIX, package_identity
 
+
 LEGACY_FILE_INPUT_PREFIX = "@testmon-file:"
+
+
 FILE_INPUT_PREFIX = "@testmon-file-v2:"
+
+
+JSON_PROPERTY_PREFIX = "@testmon-json-property-v1:"
+
+
+projected_open: ContextVar[str | None] = ContextVar(
+    "testmon_projected_open", default=None
+)
+
+
 FileInputs = dict[str, str | None]
+
+
 FileInputScope = tuple[Path, FileInputs]
+
+
 collect_import_inputs: ContextVar[dict[str, FileInputs] | None] = ContextVar(
     "testmon_collect_import_inputs", default=None
 )
@@ -95,9 +112,57 @@ def read_text(path: str | Path, *, encoding: str = "utf-8") -> str:
         record_input(observed, name, identity)
 
 
+def read_json_property(path: str | Path, key: str, default=None):
+    """Read an observed JSON property using dictionary get semantics."""
+    target = Path(os.path.abspath(path))
+    scope = active_files.get()
+    if (
+        scope is None
+        or not target.is_relative_to(scope[0])
+        or not _inside(target, scope[0])
+    ):
+        return json.loads(target.read_bytes()).get(key, default)
+    root, observed = scope
+    relative = target.relative_to(root).as_posix()
+    token = projected_open.set(str(target))
+    try:
+        data = target.read_bytes()
+    except OSError:
+        record_input(
+            observed,
+            FILE_INPUT_PREFIX + relative,
+            file_identity(root, FILE_INPUT_PREFIX + relative),
+        )
+        raise
+    finally:
+        projected_open.reset(token)
+    try:
+        result = json.loads(data).get(key, default)
+        name = JSON_PROPERTY_PREFIX + json.dumps(
+            [relative, key, default], separators=(",", ":")
+        )
+        property_value = observe_json_property(
+            FileSnapshot(relative, data), key, default
+        )
+        if property_value is not None:
+            record_input(observed, name, property_value)
+        else:
+            record_input(observed, FILE_INPUT_PREFIX + relative, _identity(data))
+        return result
+    except (AttributeError, ValueError, TypeError):
+        record_input(observed, FILE_INPUT_PREFIX + relative, _identity(data))
+        raise
+
+
 DIRECTORY_INPUT_PREFIX = "@testmon-glob:"
+
+
 GIT_PATHS_INPUT_PREFIX = "@testmon-git-paths-v2:"
+
+
 CONTENTS_V1 = "contents-v1"
+
+
 _git_query: ContextVar[tuple[tuple[str, ...], str] | None] = ContextVar(
     "testmon_git_query", default=None
 )
@@ -110,6 +175,7 @@ def is_explicit_input(name: str) -> bool:
             LEGACY_FILE_INPUT_PREFIX,
             DIRECTORY_INPUT_PREFIX,
             GIT_PATHS_INPUT_PREFIX,
+            JSON_PROPERTY_PREFIX,
             PACKAGE_PREFIX,
         )
     )
@@ -304,6 +370,15 @@ def _git_paths_identity(root: Path, name: str) -> str | None:
 
 
 def input_identity(root: Path, name: str) -> str | None:
+    if name.startswith(JSON_PROPERTY_PREFIX):
+        try:
+            relative, key, default = json.loads(name.removeprefix(JSON_PROPERTY_PREFIX))
+            observed = observe_json_property(
+                FileSnapshot.read(root, relative), key, default
+            )
+            return observed
+        except (ValueError, TypeError, OSError):
+            return None
     if name.startswith(PACKAGE_PREFIX):
         return package_identity(name.removeprefix(PACKAGE_PREFIX))
     if name.startswith(GIT_PATHS_INPUT_PREFIX):
@@ -343,3 +418,6 @@ def input_checksums(name: str, identity: str | None) -> list[int] | None:
         (position << 8) | value
         for position, value in enumerate(bytes.fromhex(identity))
     ]
+
+
+MISSING = sha256(b"missing").hexdigest()

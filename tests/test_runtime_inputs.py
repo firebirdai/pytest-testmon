@@ -9,13 +9,13 @@ from pathlib import Path
 import pytest
 from _pytest.pathlib import scandir
 
-from testmon.file_inputs import (
+from testmon.consumption import (
     FILE_INPUT_PREFIX,
     active_files,
     collect_import_inputs,
     input_identity,
 )
-from testmon.runtime_inputs import OPAQUE, enable_runtime_audit
+from testmon.consumption import OPAQUE, enable_runtime_audit
 
 pytest_plugins = ("pytester",)
 
@@ -81,7 +81,7 @@ def test_pytest_folder_without_conftest_reuses_results_after_bytecode_write(
 ) -> None:
     _ = pytester.makeconftest(
         """
-        from testmon.runtime_inputs import enable_runtime_audit
+        from testmon.consumption.runtime import enable_runtime_audit
 
         def pytest_configure(config):
             config.add_cleanup(enable_runtime_audit())

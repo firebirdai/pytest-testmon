@@ -42,9 +42,17 @@ Source = "https://github.com/tarpas/pytest-testmon"
 
 [project.entry-points.pytest11]
 pytest-testmon = "testmon.pytest_testmon"
+testtorrent = "testtorrent.plugin"
 
 [tool.setuptools]
-packages = ["testmon"]
+packages = [
+    "testmon", "testmon.app", "testmon.consumption", "testmon.discovery", "testmon.evidence", "testmon.graph",
+    "testmon.http", "testmon.import_graph", "testmon.plan", "testmon.python_code", "testmon.read_guard",
+    "testmon.recovery", "testmon.revision", "testmon.run", "testmon.run_api", "testmon.scheduling",
+    "testtorrent", "testtorrent.lib", "testtorrent.lib.feed", "testtorrent.lib.fingerprint", "testtorrent.lib.graph",
+    "testtorrent.lib.wire", "testtorrent.features", "testtorrent.features.discover", "testtorrent.features.peers",
+    "testtorrent.features.publish", "testtorrent.features.record", "testtorrent.features.xdist",
+]
 
 [tool.setuptools.dynamic]
 version = {attr = "testmon.TESTMON_VERSION"}
@@ -60,8 +68,163 @@ dev = [
     "tox",
     "tox-gh-actions",
     "pre-commit",
+    "import-linter",
+    "datamodel-code-generator==0.118.0",
+    "typing-extensions>=4.10",
     { include-group = "selector" },
 ]
 selector = [
     "pytest-testmon-stable @ https://github.com/tarpas/pytest-testmon/releases/download/v2.4.3b4/pytest_testmon_stable-2.4.3b4%2Bstable-py3-none-any.whl",
 ]
+
+# What may import what, checked by `uv run lint-imports`. A new module under testmon/
+# has to be placed in a layer: exhaustive fails on any that is not listed.
+[tool.importlinter]
+root_packages = ["testmon", "testtorrent"]
+
+[[tool.importlinter.contracts]]
+name = "TestTorrent: the entry composes features, features use libraries"
+type = "layers"
+containers = ["testtorrent"]
+exhaustive = true
+layers = [
+    "plugin",
+    "features",
+    "lib",
+]
+
+[[tool.importlinter.contracts]]
+name = "TestTorrent: no feature imports another"
+type = "independence"
+modules = [
+    "testtorrent.features.discover",
+    "testtorrent.features.peers",
+    "testtorrent.features.publish",
+    "testtorrent.features.record",
+    "testtorrent.features.xdist",
+]
+
+[[tool.importlinter.contracts]]
+name = "TestTorrent imports nothing old"
+type = "forbidden"
+source_modules = ["testtorrent"]
+forbidden_modules = ["testmon"]
+
+[[tool.importlinter.contracts]]
+name = "Graph packages import only downwards"
+type = "layers"
+containers = ["testmon"]
+exhaustive = true
+exhaustive_ignores = [
+    "pytest_testmon",
+    "codec",
+    "collection_contract",
+    "common",
+    "configure",
+    "db",
+    "imports",
+    "live_results",
+    "proof_events",
+    "proof_manifest",
+    "proof_runner",
+    "proof_scheduler",
+    "selection",
+    "sharded_collection",
+    "startup",
+    "stores",
+    "testmon_core",
+]
+layers = [
+    "app",
+    "recovery | scheduling | discovery | run",
+    "plan | evidence",
+    "run_api",
+    "import_graph",
+    "revision",
+    "consumption | python_code",
+    "http | read_guard",
+    "graph",
+    "package_inputs",
+    "process_code",
+]
+
+[[tool.importlinter.contracts]]
+name = "The service client does not import what records test inputs"
+type = "forbidden"
+source_modules = ["testmon.run_api", "testmon.plan", "testmon.http", "testmon.graph"]
+forbidden_modules = ["testmon.consumption"]
+
+# package_inputs is the one module the graph packages share with the old paths.
+[[tool.importlinter.contracts]]
+name = "Graph packages import no legacy module"
+type = "forbidden"
+source_modules = [
+    "testmon.app",
+    "testmon.consumption",
+    "testmon.discovery",
+    "testmon.evidence",
+    "testmon.graph",
+    "testmon.http",
+    "testmon.import_graph",
+    "testmon.plan",
+    "testmon.python_code",
+    "testmon.read_guard",
+    "testmon.recovery",
+    "testmon.revision",
+    "testmon.run",
+    "testmon.run_api",
+    "testmon.scheduling",
+]
+forbidden_modules = [
+    "testmon.pytest_testmon",
+    "testmon.codec",
+    "testmon.collection_contract",
+    "testmon.common",
+    "testmon.configure",
+    "testmon.db",
+    "testmon.imports",
+    "testmon.live_results",
+    "testmon.proof_events",
+    "testmon.proof_manifest",
+    "testmon.proof_runner",
+    "testmon.proof_scheduler",
+    "testmon.selection",
+    "testmon.sharded_collection",
+    "testmon.startup",
+    "testmon.stores",
+    "testmon.testmon_core",
+]
+
+[[tool.importlinter.contracts]]
+name = "Graph packages reach process_code only through package_inputs"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "testmon.app",
+    "testmon.consumption",
+    "testmon.discovery",
+    "testmon.evidence",
+    "testmon.graph",
+    "testmon.http",
+    "testmon.import_graph",
+    "testmon.plan",
+    "testmon.python_code",
+    "testmon.read_guard",
+    "testmon.recovery",
+    "testmon.revision",
+    "testmon.run",
+    "testmon.run_api",
+    "testmon.scheduling",
+]
+forbidden_modules = ["testmon.process_code"]
+
+# Wire types come from the server's document: regenerate with `datamodel-codegen`.
+[tool.datamodel-codegen]
+input = "testtorrent/lib/wire/openapi.json"
+input-file-type = "openapi"
+output = "testtorrent/lib/wire/_generated/models.py"
+output-model-type = "typing.TypedDict"
+openapi-scopes = ["schemas"]
+target-python-version = "3.11"
+disable-timestamp = true
+formatters = ["builtin"]

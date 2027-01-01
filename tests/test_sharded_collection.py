@@ -2,13 +2,10 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
-from xml.etree import ElementTree
 
 import pytest
 
-from testmon.process_code import read_source_sha
 from testmon.proof_events import ProofEvents
-from tests.test_v2_dependencies import v2_run as v2_run
 
 pytest_plugins = ("pytester",)
 sharded_collection = pytest.importorskip("testmon.sharded_collection")
@@ -354,133 +351,3 @@ def test_proof_repair_runs_only_the_requested_case(pytester, monkeypatch):
         "test_repair.py",
     )
     result.assert_outcomes(passed=1)
-
-
-def test_ordinary_v2_collects_each_file_once_and_saves_the_union(pytester, v2_run):
-    pytester.makepyfile(
-        **{
-            f"test_part_{index}": f"""\
-from pathlib import Path
-with Path("imports.txt").open("a") as receipt:
-    receipt.write("test_part_{index}.py\\n")
-def test_first(): pass
-def test_second(): pass
-"""
-            for index in range(4)
-        }
-    )
-    run, calls = v2_run
-
-    run().assert_outcomes(passed=8)
-
-    assert sorted((pytester.path / "imports.txt").read_text().splitlines()) == [
-        f"test_part_{index}.py" for index in range(4)
-    ]
-    uploaded = {
-        name
-        for request in calls
-        if request["method"] == "insert_test_file_fps"
-        for name in request["params"][0]
-    }
-    assert uploaded == {
-        f"test_part_{index}.py::test_{name}"
-        for index in range(4)
-        for name in ("first", "second")
-    }
-
-
-def test_ordinary_v2_worker_loss_preserves_failure_and_continues_its_file(
-    pytester, v2_run
-):
-    pytester.makepyfile(
-        test_group="""
-        import os
-        from pathlib import Path
-        import pytest
-
-        @pytest.fixture(scope="module", autouse=True)
-        def module_fixture():
-            with Path("owners.txt").open("a") as receipt:
-                receipt.write(os.environ["PYTEST_XDIST_WORKER"] + "\\n")
-
-        def test_crash():
-            if not Path("crashed").exists():
-                Path("crashed").touch()
-                os._exit(13)
-
-        def test_remainder(): pass
-        """
-    )
-    run, calls = v2_run
-
-    run("--junitxml=out.xml", "--max-worker-restart=1").assert_outcomes(
-        failed=1, passed=1
-    )
-
-    junit = ElementTree.parse(pytester.path / "out.xml")
-    assert [
-        (case.attrib["name"], case.find("error") is not None)
-        for case in junit.iter("testcase")
-    ] == [
-        ("test_crash", True),
-        ("test_remainder", False),
-    ]
-    assert len(set((pytester.path / "owners.txt").read_text().splitlines())) == 2
-    failed = [
-        request["params"][0]["test_group.py::test_crash"]["failed"]
-        for request in calls
-        if request["method"] == "insert_test_file_fps"
-        and "test_group.py::test_crash" in request["params"][0]
-        and "failed" in request["params"][0]["test_group.py::test_crash"]
-    ]
-    assert failed == [True]
-
-
-def test_shared_collection_reuses_a_result_before_dispatch(pytester, v2_run):
-    module = pytester.makepyfile(
-        test_example="""
-        from pathlib import Path
-        from time import monotonic, sleep
-
-        def await_file(name):
-            marker = Path(name)
-            deadline = monotonic() + 4
-            while not marker.exists() and monotonic() < deadline:
-                sleep(0.01)
-            assert marker.exists()
-
-        def test_first():
-            await_file("proof-arrived")
-
-        def test_second():
-            await_file("work-announced")
-
-        def test_verified():
-            raise RuntimeError("already proved by another run")
-        """
-    )
-    nodeid = "test_example.py::test_verified"
-    _, identity = read_source_sha(module)
-
-    def lookup(names):
-        if nodeid not in names:
-            return []
-        (pytester.path / "proof-arrived").touch()
-        return [
-            {
-                "test_name": nodeid,
-                "fingerprint": "peer-result",
-                "verdict": "passed",
-                "path": module.name,
-                "contents": identity,
-            }
-        ]
-
-    def announce(active, candidates):
-        if active:
-            (pytester.path / "work-announced").touch()
-        return []
-
-    run, calls = v2_run
-    run(lookup=lookup, announce=announce).assert_outcomes(passed=2)
-    assert any(request["method"] == "live_work" for request in calls)

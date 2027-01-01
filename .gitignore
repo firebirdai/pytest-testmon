@@ -48,3 +48,6 @@ nosetests.xml
 # uv / build output
 /.venv/
 /uv.lock.bak
+
+# The TestTorrent libraries are source, not a build output.
+!testtorrent/lib/
