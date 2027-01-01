@@ -8,9 +8,10 @@ from dataclasses import dataclass, field
 
 _CREATE = ("mkdir", "mkdirat", "mknod", "mknodat")
 _MOVE = ("rename", "renameat", "renameat2", "link", "linkat", "symlink", "symlinkat")
-_CHANGE = ("unlink", "unlinkat", "rmdir", "chmod", "fchmodat", "chown", "fchownat", "utimensat")
+_CHANGE = ("unlink", "unlinkat", "rmdir", "chmod", "fchmodat", "chown", "fchownat", "utimensat", "truncate")
 # These learn only whether a name is there.
 _EXISTS = ("stat", "lstat", "newfstatat", "fstatat64", "statx", "access", "faccessat", "faccessat2", "statfs")
+_OPENS_TO_WRITE = re.compile("O_WRONLY|O_RDWR|O_CREAT|O_TRUNC")
 _STRING = re.compile(r'"((?:[^"\\]|\\.)*)"(\.\.\.)?')
 _NOT_A_READ = re.compile("O_WRONLY|O_PATH|O_DIRECTORY")
 _ANNOTATION = re.compile(r"<(/[^>]*)>")
@@ -29,6 +30,8 @@ class Read:
     slots: dict[str, bool] = field(default_factory=dict)
     # How often each file of the root was opened for reading; a compiled file counts for its source.
     opens: Counter[str] = field(default_factory=Counter)
+    # What the run created, wrote, renamed or removed: its outputs.
+    wrote: set[str] = field(default_factory=set)
     not_shared: str | None = None
 
 
@@ -67,6 +70,8 @@ class _Reading:
         self.imports = imports
         self.read_ = Read()
         self.created: set[str] = set()
+        # Read, and gone when looked at after the run.
+        self.gone: set[str] = set()
         self.half: dict[str, str] = {}
         self.seen = False
         # Each process's working directory, one cell shared by its threads.
@@ -113,6 +118,10 @@ class _Reading:
             return
         # `getcwd` answers with a path and takes none.
         first = None if name == "getcwd" else self.quoted(args)
+        if name == "utimensat" and (first is None or not first[0]) and not failed:
+            found = _ANNOTATION.search(args)
+            if found:
+                self.writes(found[1])
         if first is None or not first[0]:
             return
         path = self.resolve(args[: first[1]], first[0], here[0])
@@ -123,6 +132,7 @@ class _Reading:
         if name in _CREATE:
             if not failed:
                 self.created.add(path)
+                self.writes(path)
             return
         if name in _MOVE:
             tail = args[first[2] :]
@@ -130,13 +140,21 @@ class _Reading:
             if to is None:
                 return
             if not failed:
-                self.created.add(self.resolve(tail[: to[1]], to[0], here[0]))
+                target = self.resolve(tail[: to[1]], to[0], here[0])
+                self.created.add(target)
+                self.writes(target)
+                if name.startswith("rename"):
+                    self.writes(path)
             if not name.startswith("symlink"):
                 self.read(path, absent)
             return
         if name in _CHANGE:
+            if not failed:
+                self.writes(path)
             return
         flags = args[first[2] :]
+        if not failed and (name == "creat" or name.startswith("open") and _OPENS_TO_WRITE.search(flags)):
+            self.writes(path)
         if name.startswith("open") or name == "creat":
             if not failed and ("O_TRUNC" in flags or "O_EXCL" in flags or name == "creat"):
                 self.created.add(path)
@@ -169,6 +187,12 @@ class _Reading:
         found = _ANNOTATION.search(before)
         return os.path.normpath(os.path.join(found[1] if found else cwd, path))
 
+    def writes(self, path: str) -> None:
+        relative = _under(path, self.root)
+        # No root holds `.git` or a cache directory, so there is nothing to say about them.
+        if relative and not (_installed(relative) or _cache(relative) or relative.split("/")[0] == ".git"):
+            self.read_.wrote.add(relative)
+
     def read(self, path: str, absent: bool, exists: bool = False, listed: bool = False) -> None:
         relative = _under(path, self.root)
         # Outside the tree is the environment, which one value names; so are installed packages.
@@ -194,7 +218,8 @@ class _Reading:
         try:
             mode = os.stat(path).st_mode
         except OSError:
-            raise _Refused("a file gone before it was read") from None
+            self.gone.add(relative)
+            return
         if modes.S_ISDIR(mode):
             return self.note("listing", relative, True)
         return self.note("file", relative, True)
@@ -223,6 +248,10 @@ def from_trace(root: str, trace: str, imports: frozenset[str]) -> Read:
                 reading.line(text)
         if not reading.seen:
             raise _Refused("no file trace")
+        for relative in sorted(reading.gone):
+            if relative not in reading.read_.wrote:
+                raise _Refused(f"a file gone before it was read: {relative}")
+            reading.note("file", relative, True)
     except _Refused as refused:
         return Read(not_shared=str(refused))
     return reading.read_

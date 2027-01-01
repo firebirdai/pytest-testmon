@@ -14,3 +14,5 @@ class Consumption:
     data: frozenset[str] = frozenset()
     # When the watch began, by the clock that stamps files.
     started: int = 0
+    # What the run itself created, wrote, renamed or removed in the tree.
+    wrote: tuple[str, ...] = ()

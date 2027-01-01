@@ -100,6 +100,7 @@ class Prover:
                 sets = [*shared, *own.get(test, [])]
                 line.update({"sets": sets, "consumed": extras[test]})
             yield line
+        yield from _wrote(answered["ran"])
         yield _END
 
     def collect(self, files: list[str]) -> Iterator[Reply]:
@@ -129,6 +130,7 @@ class Prover:
             else:
                 last.update({"sets": sets, "consumed": []})
             yield last
+        yield from _wrote(found["ran"] or {})
         yield _END
 
     def _consumed(self, ran: Reply, tests: list[str]) -> tuple[Entries, dict[str, Entries], str | None]:
@@ -142,9 +144,14 @@ class Prover:
             return [], empty, ran["refusal"]
         lines, shared = ran["lines"], ran["shared"]
         measured = set(shared).union(*(set(files) for files in lines.values()))
+        # What ran from a file the run wrote is not what the tree held: such a file is consumed whole,
+        # at the value it had when the command started.
+        written = measured & set(ran["wrote"])
         whole: set[str] = set()
         # Most files a test names were run only at import: one fingerprint each, whatever the tests.
-        at_import = {path: executed(self._root / path, set(run)) for path, run in shared.items()}
+        at_import = {
+            path: None if path in written else executed(self._root / path, set(run)) for path, run in shared.items()
+        }
         whole.update(path for path, sums in at_import.items() if sums is None)
         differing = {path for test in tests for path in lines.get(test, {})}
         everywhere = {name for path in set(shared) - differing for name in _blocks_of(path, at_import[path])}
@@ -154,16 +161,17 @@ class Prover:
             each[test] = set()
             for path in differing:
                 own = files.get(path)
-                if own:
+                if own and path not in written:
                     sums = executed(self._root / path, {*own, *shared.get(path, ())})
                     if sums is None:
                         whole.add(path)
                 else:
-                    sums = at_import.get(path)
+                    sums = at_import.get(path) if path not in written else None
                 each[test].update(_blocks_of(path, sums))
         # Cut after the run: the files must still be as the run read them.
-        if any(_changed(self._root / path, ran["started"]) for path in measured):
-            return [], empty, "a file changed while the question ran"
+        for path in sorted(measured - written):
+            if _changed(self._root / path, ran["started"]):
+                return [], empty, f"a file changed while the question ran: {path}"
         in_all = set.intersection(*each.values())
         everywhere |= in_all
         # A Python file testmon gives blocks for is held by those, unless something also read it as data.
@@ -175,6 +183,8 @@ class Prover:
         having = set.intersection(*({_path(n) for n in names} for names in each.values()))
         having |= {_path(name) for name in everywhere}
         traced = _without_implied(self._root, traced, having)
+        named = {e["path"] for e in traced if e["kind"] in ("read", "absent")}
+        traced += [{"kind": "read", "path": path} for path in sorted(written - named)]
         common = traced + [{"kind": "block", "name": name} for name in sorted(everywhere)]
         extras = {t: [{"kind": "block", "name": n} for n in sorted(names - in_all)] for t, names in each.items()}
         return common, extras, None
@@ -238,7 +248,7 @@ class Prover:
         if not refusal and asked is not None and run.failures:
             refusal = "the file did not collect"
         if refusal:
-            return run, status, {"refusal": " ".join(refusal.split())}
+            return run, status, {"refusal": " ".join(refusal.split()), "wrote": consumption.wrote}
         return run, status, {
             "refusal": None,
             "lines": {test: {p: sorted(n) for p, n in found.items()} for test, found in lines.items()},
@@ -246,6 +256,7 @@ class Prover:
             "consumed": consumption.consumed,
             "data": sorted(consumption.data),
             "started": consumption.started,
+            "wrote": consumption.wrote,
         }
 
     def _watched(self, files: list[str]) -> Reply:
@@ -414,6 +425,21 @@ def _without_implied(root: Path, entries: Entries, having: set[str]) -> Entries:
     return [e for e in entries if not implied(e)]
 
 
+def _wrote(ran: Reply) -> Iterator[Reply]:
+    """The paths the run itself wrote: the swarm takes their values from before it."""
+    chunk: list[str] = []
+    size = 0
+    for path in ran.get("wrote", []):
+        grown = len(json.dumps(path)) + 2
+        if chunk and size + grown > _SET_BYTES:
+            yield {"type": "wrote", "paths": chunk}
+            chunk, size = [], 0
+        chunk.append(path)
+        size += grown
+    if chunk:
+        yield {"type": "wrote", "paths": chunk}
+
+
 def _blocks_of(path: str, checksums: list[int] | None) -> list[str]:
     return [f"{path}#{c}" for c in checksums or ()]
 
@@ -454,8 +480,7 @@ def _reply(prover: Prover, kind: str, request: Mapping[str, Any]) -> Iterator[Re
         case "ask_piece":
             yield from prover.ask_piece(request["piece"], request["asks"])
         case "collect":
-            # SHORTCUT: one `file` is taken too, until the swarm sends `files`; drop it then.
-            yield from prover.collect(request["files"] if "files" in request else [request["file"]])
+            yield from prover.collect(request["files"])
         case "blocks":
             yield from prover.blocks(request["files"])
         case "bind":

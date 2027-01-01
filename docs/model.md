@@ -40,6 +40,9 @@ new here is sharing the answers.
 
 The exact rules, and what is not shared, are in the swarm's `docs/prover-protocol.md`.
 
+**An answer is about the tree as it was when the command started.** What the run creates or writes is an output:
+the prover names it (`wrote`), and it is not taken for a change.
+
 **Sharing requires the file trace and an environment value.** Without either, pytest runs the tests as it always
 does, nothing is shared and the run says why, once.
 

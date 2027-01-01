@@ -10,6 +10,7 @@ import sys
 import sysconfig
 import tempfile
 import textwrap
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -83,6 +84,7 @@ def _gathered(kind: str, readline: Callable[[], str]) -> dict[str, Any]:
             found["consumed"] = [e for label in line["sets"] for e in sets[label]] + line["consumed"]
         return found
 
+    wrote = [path for line in lines if line["type"] == "wrote" for path in line["paths"]]
     match kind, lines[-1]["type"]:
         case "goals", "end":
             reply: dict[str, Any] = {"files": [line["file"] for line in lines[:-1]]}
@@ -102,7 +104,7 @@ def _gathered(kind: str, readline: Callable[[], str]) -> dict[str, Any]:
             reply = {"files": {line["file"]: line["entries"] for line in lines[:-1]}}
         case _:
             reply = lines[-1]
-    return {**reply, "lines": lines}
+    return {**reply, "lines": lines, "wrote": wrote}
 
 
 @pytest.fixture
@@ -128,7 +130,7 @@ def start(root: Path) -> Iterator[Callable[..., Send]]:
                 process.stdin.write(json.dumps({"type": type, **fields}) + "\n")
             process.stdin.flush()
             reply = _gathered(type, process.stdout.readline)
-            return {**reply["files"][one], "lines": reply["lines"]} if one else reply
+            return {**reply["files"][one], "lines": reply["lines"], "wrote": reply["wrote"]} if one else reply
 
         ready = send("hello", protocol=1, root=str(root))
         assert ready["sharing"] is True or not environment, ready
@@ -529,9 +531,9 @@ def test_collect_reports_what_the_list_of_tests_consumed(root: Path, start: Call
 
 
 def test_a_collection_that_was_not_watched_through_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
-    body = "import os\nopen('data', 'w').write('1')\nos.utime('data')\nopen('data').read()\nopen('app.py', 'a').write('\\n')\nimport app\ndef test_child():\n    pass\n"
-    (root / "test_child.py").write_text(body)
-    reply = start()("collect", file="test_child.py")
+    (root / "sitecustomize.py").write_text("LIMIT = 1\n")
+    (root / "test_child.py").write_text("def test_child():\n    pass\n")
+    reply = start(path=str(root))("collect", file="test_child.py")
     assert reply["not_shared"] and "consumed" not in reply and reply["tests"], reply
 
 
@@ -610,12 +612,6 @@ def test_a_program_that_imports_a_compiled_module_consumes_its_source(
     subprocess.run([sys.executable, "-c", "import lib"], cwd=root, check=True)
     body = "import subprocess, sys\nimport lib\nsubprocess.run([sys.executable, '-c', 'import lib'], check=True)"
     assert ("read", "lib.py") in _shared(_answer(root, start(), body))
-
-
-def test_a_file_the_test_changes_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
-    (root / "data.txt").write_text("1")
-    body = "assert open('data.txt').read()\nopen('data.txt', 'a').write('2')"
-    assert _answer(root, start(), body)["not_shared"] == "a file changed while the question ran"
 
 
 def test_without_an_environment_value_nothing_is_shared_for_one_reason(
@@ -816,3 +812,68 @@ def test_many_files_are_collected_in_one_session(root: Path, start: Callable[...
         assert found[file]["tests"] == [] and found[file]["error"] and found[file]["not_shared"], found[file]
     # Imports are paid once: which file used one is not observable, so every file consumes the session's.
     assert len({json.dumps(line["sets"]) for line in reply["lines"] if line.get("sets") and line["type"] == "collected"}) == 1
+
+
+def _asked(send: Send, file: str) -> dict[str, Any]:
+    tests = send("collect", file=file)["tests"]
+    return send("ask_piece", piece=file, asks=[{"id": t, "test": t} for t in tests])
+
+
+def test_a_directory_the_run_makes_is_an_output(root: Path, start: Callable[..., Send]) -> None:
+    (root / "conftest.py").write_text("import os\nos.makedirs('.mem-reports', exist_ok=True)\n")
+    (root / "test_one.py").write_text("def test_one():\n    pass\n")
+    send = start()
+    collected = send("collect", file="test_one.py")
+    assert collected["wrote"] == [".mem-reports"] and not collected.get("not_shared"), collected
+    (root / ".mem-reports").rmdir()
+    ask = [{"id": test, "test": test} for test in collected["tests"]]
+    reply = send("ask_piece", piece="test_one.py", asks=ask)
+    assert reply["wrote"] == [".mem-reports"] and [line["type"] for line in reply["lines"]][-2:] == ["wrote", "end"]
+    assert _shared(reply["answers"][0])
+
+
+def test_what_the_run_writes_is_not_a_change(root: Path, start: Callable[..., Send]) -> None:
+    (root / "data.txt").write_text("1")
+    (root / "old.txt").write_text("1")
+    (root / "test_write.py").write_text(
+        "import os\n\ndef test_write():\n"
+        "    assert open('data.txt').read()\n    open('data.txt', 'a').write('2')\n"
+        "    open('out.txt', 'w').write('x')\n    assert open('out.txt').read() == 'x'\n"
+        "    assert open('old.txt').read()\n    os.replace('old.txt', 'new.txt')\n"
+        "    open('gen.py', 'w').write('def f():\\n    return 1\\n')\n    import gen\n    assert gen.f()\n"
+    )
+    reply = _asked(start(), "test_write.py")
+    (answer,) = reply["answers"]
+    assert answer["outcome"] == "pass", answer
+    names = _shared(answer)
+    assert {("read", "data.txt"), ("read", "old.txt"), ("read", "gen.py")} <= names, names
+    assert not [n for k, n in names if k == "block" and n.startswith("gen.py")], names
+    assert set(reply["wrote"]) == {"data.txt", "out.txt", "old.txt", "new.txt", "gen.py"}, reply["wrote"]
+
+
+def test_a_cache_the_run_writes_is_neither_consumed_nor_named(root: Path, start: Callable[..., Send]) -> None:
+    body = "for d in ('__pycache__', '.pytest_cache'):\n    os.makedirs(d, exist_ok=True)\n    open(d + '/x', 'w').write('1')"
+    (root / "test_probe.py").write_text(f"import os\n\ndef test_probe():\n{textwrap.indent(body, '    ')}\n")
+    reply = _asked(start(), "test_probe.py")
+    assert reply["wrote"] == [] and not [n for _, n in _shared(reply["answers"][0]) if "cache" in n]
+
+
+def test_an_edit_from_outside_during_the_run_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
+    (root / "data.txt").write_text("1")
+    ready = Path(tempfile.mkdtemp()) / "read"
+    (root / "test_slow.py").write_text(
+        "import time\n\ndef test_slow():\n    open('data.txt').read()\n"
+        f"    open('{ready}', 'w').write('x')\n    time.sleep(3)\n"
+    )
+    send = start()
+    tests = send("collect", file="test_slow.py")["tests"]
+
+    def edit() -> None:
+        while not ready.exists():
+            time.sleep(0.05)
+        (root / "data.txt").write_text("2")
+
+    other = threading.Thread(target=edit, daemon=True)
+    other.start()
+    (answer,) = send("ask_piece", piece="test_slow.py", asks=[{"id": t, "test": t} for t in tests])["answers"]
+    assert answer["not_shared"] == "a file changed while the question ran: data.txt", answer

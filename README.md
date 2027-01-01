@@ -16,6 +16,7 @@ TESTTORRENT_ENVIRONMENT=<image digest> python -m testtorrent.prover [--environme
 - A test depends on what it used inside the project tree, observed per test, and on the environment, which one
   value names: give it as `--environment` or `TESTTORRENT_ENVIRONMENT` (on CI, the image digest). The same value
   means the same image; that is the operator's word. With none, nothing is shared. The protocol page has the rest.
+- What a run writes in the tree is its output: named in `wrote` lines, never a reason not to share.
 - `blocks` may be asked about any file. A file with no blocks (another language, binary, unparsable,
   unreadable) is held whole. No question makes the prover raise: its process's death is a reply.
 - A skipped test is `skipped`: it ran its skip decision, so it is an answer like any other.

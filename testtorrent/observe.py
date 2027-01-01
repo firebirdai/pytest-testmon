@@ -66,10 +66,12 @@ class _Watch:
             self.tracer.discard()
         if read.not_shared:
             return Consumption(not_shared=read.not_shared)
+        wrote = tuple(sorted(read.wrote))
         if self.early:
-            return Consumption(not_shared="project code was imported before anything watched")
-        if self._changed(read.slots):
-            return Consumption(not_shared="a file changed while the question ran")
+            return Consumption(not_shared="project code was imported before anything watched", wrote=wrote)
+        changed = self._changed(read.slots, read.wrote)
+        if changed:
+            return Consumption(not_shared=f"a file changed while the question ran: {changed}", wrote=wrote)
         # A read no tool accounts for is data, whoever made it: native code raises no audit event.
         root = f"{self.root}{os.sep}"
         tools: Counter[str] = Counter()
@@ -79,15 +81,20 @@ class _Watch:
                 tools[source_of(path[len(root) :])] += count
         data = {name for name, count in read.opens.items() if count > tools[name]}
         data |= {path[len(root) :] for path in seen.data if path.startswith(root)}
-        return Consumption(_facts(read), data=frozenset(data), started=self.started)
+        return Consumption(_facts(read), data=frozenset(data), started=self.started, wrote=wrote)
 
-    def _changed(self, slots: dict[str, bool]) -> bool:
-        """Whether a consumed file's content is no longer what the question may have read."""
-        return any(
-            os.stat(self.root / slot[5:]).st_ctime_ns >= self.started
-            for slot, present in slots.items()
-            if slot.startswith("file:") and present
-        )
+    def _changed(self, slots: dict[str, bool], wrote: set[str]) -> str | None:
+        """A consumed file someone else changed since the watch began. What the run wrote itself is its
+        output: the input was what the tree held when the command started."""
+        for slot, present in slots.items():
+            path = slot[5:]
+            if slot.startswith("file:") and present and path not in wrote:
+                try:
+                    if os.stat(self.root / path).st_ctime_ns >= self.started:
+                        return path
+                except OSError:
+                    return path
+        return None
 
 
 def _facts(read: Read) -> tuple[dict[str, str], ...]:
