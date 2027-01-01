@@ -8,7 +8,7 @@ It is BitTorrent with parts removed and nothing added ([the mapping](../MAPPING.
 
 1. A **root** is one project state: a tree of facts naming every file, directory listing and their content.
 2. A **fact** is true forever and named by its content. The client **ensures** facts: only missing ones travel.
-3. A **question** is what discovery, a split, a bind, a set-up, a call or a clean-up asks. Its name does not change when what it consumes does.
+3. A **question** is one test. Its name does not change when what it consumes does.
 4. An **answer** is an outcome plus what was **consumed** to get it.
 5. An answer **holds** under a root when every fact it consumed is the same in that root. Its outcome is then
    trusted without asking: that is the work saved. The only risk is an incomplete fingerprint of what was
@@ -24,100 +24,11 @@ Two processes are **not peers**. The **ensure step** runs once for each copy of 
 builds the root and the goals, ensures them, and exits. It is the only part that reads the whole project, streaming. The **parent** starts one peer for each processor core,
 waits for them and prints. It holds their exit codes and counts.
 
-## 2. A peer's life: the BitTorrent loop
+## 2. The swarm and the prover
 
-A peer **reads** one plan page at a time: at most 1,000 questions. It **works** one piece at a time.
-A **piece** is the open questions of one test file that the page lists, or that a discovery the peer has just
-answered found. They share an import. A **block** is one question.
-
-| Step | BitTorrent idea | What the peer does | Server request |
-|---|---|---|---|
-| Ensure the root | metainfo, Merkle tree (BEP 52) | Ensure step, not the peer: open its own run with the root and goals ids, then ask about the root id, walk down only under missing ids, send missing facts children first | `PUT /v2/runs/{run}`, `POST …/exchanges` |
-| Join the swarm | tracker announce | Open its own run with the root and goals ids | `PUT /v2/runs/{run}` |
-| Bind outside names | handshake: say what you have | Answer each bind the plan lists: environment names, package versions, withheld files | `bind.process`: start, exchange, report |
-| Read the bitfield | bitfield | Read what is left, one page at a time, each page once, from a random place among the files | `GET …/plan?state=remaining&limit=…` |
-| Hear haves | `have` | Drop answered questions from the page and piece in hand | `GET …/events` |
-| Pick | random first piece; strict priority | Fetch the page's question facts; take a random file nobody is on; finish it before taking another | `want` |
-| Announce | `request` | Start the piece's questions. `already answered` means drop it, unless the plan still lists it open | `PUT …/attempts/{batch}` |
-| Answer | download a block | Discover, set up, call, clean up. Each is its own question | none |
-| Share | `have` | As each answer that may be shared lands: ensure its facts, then report. Batch only what is already waiting | `exchanges`, `PUT …/observations/{batch}` |
-| Endgame | endgame mode | When every open question has been started, start one anyway. The first answer retires it for everyone; which of two stands on record is the server's (highest-numbered start) | same |
-| Leave | seeder leaves, pieces stay | Clean up what it set up, report it, complete the run or release it. Answers stay | `PUT …/completion`, `DELETE /v2/runs/{run}` |
-
-Rules of the loop:
-- **Haves are hints; the start is the check.** A have that never arrives costs at most a duplicate start.
-- A feed that fell behind (`410`, or a `reset` event) is not a reason to read the plan again. The peer takes a new
-  `eventCursor` from a page of one and goes on. **No page is read twice to refresh.**
-- When its pages are used up and questions are still open, a peer reads what is left again.
-- A clean-up covers only the calls its own run made. **A call that has an answer no clean-up covers is still open**,
-  as the server lists it. A peer asks it last, when nothing else is left. So if a peer dies before cleaning up,
-  those calls are open again and another peer asks them.
-- A peer asks a question at most once. It leaves when every question still open is one it asked.
-- A peer completes its run. If the server refuses because questions it asked are still open there (not shared, or
-  another answer not yet cleaned up), it releases the run instead. Its own outcomes are its verdict.
-
-### Discovery is a proof like any other
-
-The **goals** are one discovery question per test file. A discovery consumes the file's module-level part,
-the `conftest.py` files and configuration keys it read, the packages it loaded and the listings it looked in.
-Its answer is the file's questions. A body edit leaves the discovery held. A changed or new file asks only the
-discoveries that consumed it. The swarm discovers a cold project together, one file per piece.
-
-### What the client calls things on the wire
-
-- Its rules are `testtorrent.discover`, `testtorrent.setup`, `testtorrent.call` and `testtorrent.cleanup`, version 1.
-  A question's parameters name its test file. A change to what a rule means raises its version.
-- No set-up answer says `fixturePolicy: pure`, so every set-up is established in the peer that needs it.
-- The root leaves `.git` out and marks what version control ignores as withheld.
-- Every answer binds the interpreter (`package:cpython`) and the platform (`env:TESTTORRENT_PLATFORM`: system,
-  architecture, C library, zone file). Locale and time zone are always bound (`LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`).
-- A run's `environment` is a label for people: system, architecture, Python version. No answer depends on it.
-- Every run names the branch as its kept line (`keep`), and no `base`.
-
-### Where answering happens
-
-From the swarm's view a peer is one run. Inside it, answering uses short-lived children so that nothing leaks:
-
-- A **holder** has the session set-ups. It forks a **piece holder** for one file: import and file-level set-ups.
-- The piece holder forks a child for **each call**. The child reports what it consumed and exits.
-- A child's consumed is what it inherited from its holders plus what it read itself.
-- A piece holder exits with its piece.
-- A piece holder starts from a holder that has imported no other test file, so import order follows only what was consumed.
-- Calls fork after imports. A set-up that opens connections or threads runs inside the call's child.
-
-**A process that has run a call never runs another**, so no patched value, global or imported module reaches a later test.
-
-## 3. What a peer holds
-
-| Thing | Bound | Comes from |
-|---|---|---|
-| Run id, root id, goals id, digest key, event cursor, batch numbers | constant | ensure step, open reply |
-| One plan page and the question facts it names | one page: at most 1,000 | `plan`, `want`, thinned by haves |
-| The piece being worked | one file's questions | the page, or its own discovery |
-| Imported modules and set-ups of the piece | per file it works on; gone with the piece | the project |
-| Session set-ups | what its own calls required | the project |
-| Consumed names of the question in hand | per question | watching |
-| The id of each question it asked | 32 bytes for each | itself |
-| The answer id of each call awaiting clean-up (for `covers`) | 32 bytes for each | report receipts |
-| Bind answers | per outside name the plan asks for | the machine |
-| Counts: asked, shared, not shared by reason | constant | itself |
-
-A peer holds **no root, no goals list, no whole plan, no index of tests or names**. It reads the files it imports
-and runs, and never hashes a file it did not consume.
-
-## 4. The client's verbs
-
-| Verb | Asks or ensures | Cost when 99% is held |
-|---|---|---|
-| **ensure** | these facts are held | 1 request if nothing changed; about 4 if one file did; only new facts travel |
-| **open** | which questions hold under this root | 1 request; the server decides only consumers of changed names |
-| **bind** | what this machine has for a name outside the root | one question per distinct outside name used |
-| **read** | what is left | pages in proportion to what is left and failed, not to the suite |
-| **hear** | what peers have answered | one stream; nothing when nothing is answered |
-| **start** | tell peers; learn whether it is already answered | per question asked only |
-| **ensure, then report** | the consumed facts and answer are held; the question is answered | per question asked only; shared groups of names travel once |
-| **complete** | nothing required is left | 1 request, repeated only if a peer changed the plan meanwhile |
-| **release** | nothing: this run will not be completed | 1 request |
+The swarm's loop, what it holds and what it asks are in the swarm's `docs/swarm.md` and `docs/prover-protocol.md`.
+A prover lists a file's tests (`collect`), runs the asked tests of one file once (`ask_piece`) and names each
+file's current blocks (`blocks`). It has no discovery, split, set-up or clean-up question.
 
 ## 5. What "consumed" means
 
@@ -140,8 +51,8 @@ Two watchers, both of which only watch:
 | Consumed | Observed | How, or why not |
 |---|---|---|
 | File content | precisely | file trace |
-| One function; the module without function bodies | precisely | monitoring; split question. Below 3.12: the whole file |
-| A configuration key | precisely for the keys pytest itself reads; otherwise the whole file | split question |
+| One function; the module without function bodies | precisely | testmon's blocks |
+| A configuration key | no: the whole file | file trace |
 | A path looked for and absent | precisely | file trace; bound as absent |
 | Directory listing | precisely | file trace; a new file or override changes it |
 | Environment name read from Python | precisely | monitoring of the standard library's own read |
@@ -153,7 +64,6 @@ Two watchers, both of which only watch:
 | Thread or process still alive when the answer closes | **rule** | it may still read |
 | File outside the root that the question did not create | **rule** | no fact names it |
 | Network, or a service (a database too) the run did not start | **rule** | no fact names it |
-| Another question's answer | precisely | `answer:<question id>` |
 | Clock, randomness, a file's times | not consumed | a stated hole: logging and imports read them everywhere |
 
 Native code that reads any other environment name without being detected is the other stated hole.
@@ -202,7 +112,7 @@ Orders of magnitude the design must meet; none is measured.
 Why:
 - **Cold** must hash every file once; that is seconds, and it happens once. Everything after is the project's own test time.
 - **Unchanged** opens its run already active and reads an empty plan. Any cost that grows with the suite here is a bug.
-- **One file** walks one path of the root, asks one split if a test read a part, and asks only the affected questions.
+- **One file** walks one path of the root, asks `blocks` for that file, and asks only the affected tests.
   With fewer open questions than peers it is endgame at once, and duplicates are the price of not waiting.
 
 Bounds the size tests hold: 13,500 files, 4,500 of them test files with 57,000 tests; "tens" is at most 100; "a few"

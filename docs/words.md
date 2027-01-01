@@ -9,7 +9,7 @@ Owner, verbatim: "we have to align with the domain and the core insight - the ah
 | root | one project state: a tree of facts | revision, snapshot, commit, checkout |
 | held / missing | the server has this fact, or not | exists, stored, cached, uploaded |
 | ensure | make sure facts are held; costs only what was missing | add, write, save, put, upload, publish, store, insert |
-| question | what a test, set-up, clean-up, split or bind asks | job, task, item |
+| question | what one test asks | job, task, item |
 | answer | an outcome plus what was consumed to get it | result, record, observation (keep `observation` only where the wire already names the node kind) |
 | consumed | what establishing an answer read | deps, inputs, tracked |
 | holds (an answer holds under a root) | every fact it consumed is the same in that root | valid, fresh, cache hit |
