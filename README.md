@@ -13,7 +13,7 @@ python -m testtorrent.prover [PYTEST OPTION ...]
   test's answer names the Python blocks it executed, found by stock testmon (`testtorrent/blocks.py`), and
   the other files and named values the run consumed.
 - The messages are the swarm's `docs/prover-protocol.md`.
-- What could not be observed is not shared: a subprocess, a network, a live thread, a file outside the
+- The protocol page lists what is observed and what forces "not shared". In short, these are not shared: a subprocess, a network, a live thread, a file outside the
   root, the whole environment listed, or any pytest option on the prover's command line.
 - `blocks` may be asked about any file. A file with no blocks (another language, binary, unparsable,
   unreadable) is held whole. No question makes the prover raise: its process's death is a reply.

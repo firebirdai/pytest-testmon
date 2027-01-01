@@ -33,6 +33,9 @@ class Read:
     # How often each file of the root was opened for reading.
     opens: Counter[str] = field(default_factory=Counter)
     not_shared: str | None = None
+    # `system:<path>` for content or names read outside the root, `there:<path>` for presence.
+    system: dict[str, str] = field(default_factory=dict)
+    environment: bool = False
 
 
 def _under(path: str, directory: str) -> str | None:
@@ -56,9 +59,10 @@ def _unescape(text: str) -> str:
 class _Reading:
     """The names one question touched."""
 
-    def __init__(self, root: str, bound: tuple[str, ...]) -> None:
+    def __init__(self, root: str, ignored: tuple[str, ...], system: tuple[str, ...]) -> None:
         self.root = root
-        self.bound = bound
+        self.ignored = ignored
+        self.system = system
         self.read_ = Read()
         self.created: set[str] = set()
         self.alive: set[str] = set()
@@ -118,6 +122,8 @@ class _Reading:
         path = self.resolve(args[: first[1]], first[0])
         if "/.pytest_cache/v/" in path:
             raise _Refused("another question's answer")
+        if path.startswith("/proc/") and path.endswith("/environ"):
+            self.read_.environment = True
         if name in _CREATE:
             if not failed:
                 self.created.add(path)
@@ -164,25 +170,32 @@ class _Reading:
         joined = os.path.join(found[1] if found else self.root, path)
         return os.path.normpath(joined)
 
-    def read(self, path: str, absent: bool, exists: bool = False) -> None:
-        if path in self.created or _cache(path):
+    def read(self, path: str, absent: bool, exists: bool = False, listed: bool = False) -> None:
+        if path in self.created:
+            return
+        if _cache(path):
+            # Compiled files are made from consumed sources; anything else there is in no state.
+            if not (absent or exists or listed or path.endswith((".pyc", "__pycache__", ".pytest_cache"))):
+                if _under(path, self.root) is not None:
+                    raise _Refused("a file in a cache directory")
             return
         if any(_under(path, prefix) is not None for prefix in _BUILTIN):
             return
         if _installed(path):
-            if not absent:
+            if listed or not absent:
                 self.read_.installed[path] = None
             return
         # A prefix holding the root binds nothing inside it; one inside the root, such as its venv, does.
-        for prefix in self.bound:
-            if _under(path, prefix) is not None and _under(self.root, prefix) is None:
-                return
+        if self.within(path, self.ignored):
+            return
         relative = _under(path, self.root)
         if relative is not None:
             if relative == ".git" or relative.startswith(".git/"):
                 if relative in _PROBES:
                     return
                 raise _Refused("a file outside the root")
+            if listed:
+                return self.note("listing", relative, True)
             if absent:
                 return self.note("file", relative, False)
             if exists:
@@ -192,27 +205,26 @@ class _Reading:
             except OSError:
                 raise _Refused("a file gone before it was read") from None
             if modes.S_ISDIR(mode):
-                return self.listing(path)
+                return self.note("listing", relative, True)
             return self.note("file", relative, True)
-        for prefix in self.bound:
-            if _under(path, prefix) is not None or _under(prefix, path) is not None:
-                return
+        above = any(_under(prefix, path) is not None for prefix in (*self.system, *self.ignored))
+        if self.within(path, self.system) or (above and listed):
+            kind = "there" if not listed and (absent or exists) else "system"
+            self.read_.system[f"{kind}:{path}"] = path
+            return
+        if above:
+            return
         # pytest looks for its configuration above the root; nothing there is nothing read.
         if absent and _under(self.root, os.path.dirname(path)) is not None:
             return
         if _under(self.root, path) is None:
             raise _Refused("a file outside the root")
 
+    def within(self, path: str, prefixes: tuple[str, ...]) -> bool:
+        return any(_under(path, p) is not None and _under(self.root, p) is None for p in prefixes)
+
     def listing(self, path: str) -> None:
-        if path in self.created or _cache(path):
-            return
-        if _installed(path):
-            self.read_.installed[path] = None
-            return
-        relative = _under(path, self.root)
-        if relative is None:
-            return self.read(path, False)
-        self.note("listing", relative, True)
+        self.read(path, False, listed=True)
 
     def note(self, kind: str, relative: str, present: bool) -> None:
         """The first sighting of a name stands: a later one may follow the question's own change."""
@@ -227,8 +239,8 @@ def _installed(path: str) -> bool:
     return "/site-packages" in path or "/dist-packages" in path
 
 
-def from_trace(root: str, trace: str, bound: tuple[str, ...]) -> Read:
-    reading = _Reading(root.rstrip("/"), bound)
+def from_trace(root: str, trace: str, ignored: tuple[str, ...], system: tuple[str, ...]) -> Read:
+    reading = _Reading(root.rstrip("/"), ignored, system)
     try:
         for text in trace.split("\n"):
             if text:

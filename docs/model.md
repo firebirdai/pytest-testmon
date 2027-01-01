@@ -57,8 +57,9 @@ Two watchers, both of which only watch:
 | Directory listing | precisely | file trace; a new file or override changes it |
 | Environment name read from Python | precisely | monitoring of the standard library's own read |
 | Locale and time zone, also when native code reads them | precisely | always bound |
-| Whole environment listed; environment read by a child program, or by native code where detected | **rule** | not observable |
-| Package version; interpreter and platform | precisely | file trace maps a file to its distribution; interpreter and platform bound by every answer |
+| Whole environment listed through `os.environ`; environment read by a child program | **rule** | not observable |
+| Environment read by native code | as the whole environment | which names it read is not observable |
+| Installed packages; interpreter, system files and platform | precisely | every answer binds the installed distributions and the interpreter; a system file read is bound by its content |
 | All installed packages listed (entry points) | precisely | the listing of the package directories |
 | Files read by a subprocess or thread | precisely | file trace follows them. A subprocess also reads environment unseen: **rule** |
 | Thread or process still alive when the answer closes | **rule** | it may still read |
@@ -66,7 +67,7 @@ Two watchers, both of which only watch:
 | Network, or a service (a database too) the run did not start | **rule** | no fact names it |
 | Clock, randomness, a file's times | not consumed | a stated hole: logging and imports read them everywhere |
 
-Native code that reads any other environment name without being detected is the other stated hole.
+System calls that name no file (host name, user id, processor count) are the other stated hole.
 
 Two more rules:
 - **Watching never replaces or modifies an object that code outside the plugin can see.** No wrapped `open`,

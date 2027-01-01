@@ -6,6 +6,9 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
+import tempfile
+import textwrap
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -61,13 +64,13 @@ def root(tmp_path: Path) -> Path:
 def start(root: Path) -> Iterator[Callable[..., Send]]:
     started: list[subprocess.Popen[str]] = []
 
-    def run(*options: str) -> Send:
+    def run(*options: str, path: str = "") -> Send:
         process = subprocess.Popen(
             [sys.executable, "-m", "testtorrent.prover", *options],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
-            env={**os.environ, "GREETING": "hi"},
+            env={**os.environ, "GREETING": "hi", "PYTHONPATH": f"{path}:{os.environ['PYTHONPATH']}".strip(":")},
         )
         started.append(process)
 
@@ -331,3 +334,101 @@ def test_every_answer_consumes_the_prover_and_protocol_versions(root: Path, tmp_
         assert set(slots) <= set(ready["always"]), ready
         values.append([b["value"] for b in bound])
     assert values[0][0] != values[1][0] and values[0][1] == values[1][1] and all(values[0])
+
+
+def _answer(root: Path, send: Send, body: str) -> dict[str, Any]:
+    (root / "test_probe.py").write_text(f"import os\n\ndef test_probe():\n{textwrap.indent(body, '    ')}\n")
+    answer = _piece(send, "test_probe.py")["test_probe"]
+    assert answer["outcome"] == "pass", answer
+    return answer
+
+
+def _covered(answer: dict[str, Any], kind: str, name: str) -> bool:
+    return bool(answer.get("not_shared")) or (kind, name) in {(e["kind"], e.get("path") or e.get("name")) for e in answer["consumed"]}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import ctypes\nassert ctypes.CDLL(None).getenv(b'GREETING')",
+        "import posix\nassert posix.environ.get(b'GREETING')",
+        "assert os.environ._data.get(b'GREETING')",
+        "assert b'GREETING=' in open('/proc/self/environ', 'rb').read()",
+    ],
+)
+def test_the_environment_read_past_the_mapping(root: Path, start: Callable[..., Send], body: str) -> None:
+    assert _covered(_answer(root, start(), body), "env", "*"), body
+
+
+def test_a_plain_test_does_not_consume_the_whole_environment(root: Path, start: Callable[..., Send]) -> None:
+    answer = _answer(root, start(), "assert os.environ['GREETING'] == 'hi'")
+    assert not _covered(answer, "env", "*") and _covered(answer, "env", "GREETING")
+
+
+def _changes(start: Callable[..., Send], slot: str, change: Callable[[], object]) -> bool:
+    """Whether another prover binds another value after `change`."""
+    before = _bind(start(), slot)
+    change()
+    return _bind(start(), slot) != before
+
+
+@pytest.mark.parametrize("probe", ["read", "exists", "listdir"])
+def test_a_file_under_a_system_directory_is_consumed(root: Path, start: Callable[..., Send], probe: str) -> None:
+    system = Path(tempfile.mkdtemp(dir="/usr/local/share"))
+    data = system / "data"
+    data.write_text("one")
+    body, target, change = {
+        "read": (f"open('{data}').read()", data, lambda: data.write_text("two")),
+        "exists": (f"assert os.path.exists('{data}')", data, data.unlink),
+        "listdir": (f"assert os.listdir('{system}')", system, lambda: (system / "more").write_text("")),
+    }[probe]
+    answer = _answer(root, start(), body)
+    slots = [n for n in _names(answer) if n.endswith(f":{target}")]
+    assert answer.get("not_shared") or len(slots) == 1, answer
+    if slots:
+        assert _changes(start, f"package:{slots[0]}", change)
+    shutil.rmtree(system)
+
+
+def test_an_optional_dependency_installed_later_changes_a_consumed_value(
+    root: Path, start: Callable[..., Send]
+) -> None:
+    body = "try:\n    import tt_optional\nexcept ImportError:\n    pass"
+    assert "installed" in _names(_answer(root, start(), body))
+    module = Path(sysconfig.get_paths()["purelib"]) / "tt_optional.py"
+    try:
+        assert _changes(start, "package:installed", lambda: module.write_text(""))
+    finally:
+        module.unlink(missing_ok=True)
+
+
+def test_the_interpreters_own_files_are_part_of_its_value(start: Callable[..., Send]) -> None:
+    module = Path(sysconfig.get_paths()["stdlib"]) / "tt_patched.py"
+    try:
+        assert _changes(start, "package:cpython", lambda: module.write_text("x = 1\n"))
+    finally:
+        module.unlink(missing_ok=True)
+
+
+def test_project_code_imported_before_the_watch_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
+    (root / "sitecustomize.py").write_text("LIMIT = 1\n")
+    assert _answer(root, start(path=str(root)), "pass").get("not_shared")
+
+
+def test_a_data_file_in_a_cache_directory_is_not_dropped(root: Path, start: Callable[..., Send]) -> None:
+    (root / "__pycache__").mkdir()
+    (root / "__pycache__" / "data.json").write_text("{}")
+    answer = _answer(root, start(), "open('__pycache__/data.json').read()")
+    assert _covered(answer, "read", "__pycache__/data.json")
+
+
+def test_native_third_party_code_consumes_the_whole_environment(root: Path, start: Callable[..., Send]) -> None:
+    built = next(Path(sysconfig.get_paths()["platstdlib"], "lib-dynload").glob("_csv.*.so"))
+    copied = Path(sysconfig.get_paths()["purelib"]) / "tt_native" / built.name
+    copied.parent.mkdir()
+    shutil.copy(built, copied)
+    try:
+        load = f"spec = u.spec_from_file_location('_csv', '{copied}')\nu.module_from_spec(spec)"
+        assert _covered(_answer(root, start(), f"import importlib.util as u\n{load}"), "env", "*")
+    finally:
+        shutil.rmtree(copied.parent)

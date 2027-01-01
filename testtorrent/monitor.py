@@ -36,9 +36,51 @@ class Seen:
     listed: set[str] = field(default_factory=set)
     environment: set[str] = field(default_factory=set)
     whole_environment: bool = False
+    # Native code was called, or the environment read past the interpreter's mapping.
+    native: bool = False
     # Opens by tools, and files anyone else read, by real path.
     tool_opens: Counter[str] = field(default_factory=Counter)
     data: set[str] = field(default_factory=set)
+
+
+class _Past(dict):
+    """The environment's own dictionaries: a read that is not `os`'s went past every lookup watched."""
+
+    def _seen(self) -> None:
+        if Monitor.active and not sys._getframe(2).f_code.co_filename.endswith(("os.py", "<frozen os>")):
+            Monitor.active.seen.native = True
+
+    def __getitem__(self, key: object) -> object:
+        self._seen()
+        return super().__getitem__(key)
+
+    def __contains__(self, key: object) -> bool:
+        self._seen()
+        return super().__contains__(key)
+
+    def __iter__(self):
+        self._seen()
+        return super().__iter__()
+
+    def get(self, key: object, default: object = None) -> object:
+        self._seen()
+        return super().get(key, default)
+
+    def keys(self):
+        self._seen()
+        return super().keys()
+
+    def items(self):
+        self._seen()
+        return super().items()
+
+    def values(self):
+        self._seen()
+        return super().values()
+
+    def copy(self) -> dict:
+        self._seen()
+        return dict(super().items())
 
 
 class Monitor:
@@ -55,6 +97,8 @@ class Monitor:
         self._iter = _ENVIRON.__iter__
         self._len = _ENVIRON.__len__
         self._getlines = linecache.getlines
+        self._data = os.environ._data
+        self._posix = sys.modules["posix"].environ if "posix" in sys.modules else {}
 
     @staticmethod
     def start(sites: Sequence[str]) -> "Monitor":
@@ -83,6 +127,9 @@ class Monitor:
             return monitor._getlines(filename, module_globals)
 
         _ENVIRON.__getitem__, _ENVIRON.__iter__, _ENVIRON.__len__ = ask, names, size
+        os.environ._data = os.environb._data = _Past(monitor._data)
+        if "posix" in sys.modules:
+            sys.modules["posix"].environ = _Past(monitor._posix)
         linecache.clearcache()
         linecache.getlines = lines
         Monitor.active = monitor
@@ -91,6 +138,13 @@ class Monitor:
     def stop(self) -> Seen:
         Monitor.active = None
         linecache.getlines = self._getlines
+        # What the test put stays; `os` wrote it into the stand-in.
+        changed = dict.copy(os.environ._data)
+        self._data.clear()
+        self._data.update(changed)
+        os.environ._data = os.environb._data = self._data
+        if "posix" in sys.modules:
+            sys.modules["posix"].environ = self._posix
         _ENVIRON.__getitem__, _ENVIRON.__iter__, _ENVIRON.__len__ = self._ask, self._iter, self._len
         return self.seen
 
@@ -113,6 +167,8 @@ class Monitor:
 
 def _audit(event: str, arguments: tuple[object, ...]) -> None:
     monitor = Monitor.active
+    if monitor is not None and event.startswith("ctypes."):
+        monitor.seen.native = True
     if monitor is not None and event == "open" and isinstance(arguments[0], str | bytes | os.PathLike):
         if _by_a_tool():
             monitor.seen.tool_opens[os.path.realpath(os.fsdecode(arguments[0]))] += 1

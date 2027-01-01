@@ -5,10 +5,14 @@ import importlib.metadata
 import os
 import platform
 import shutil
+import site
 import subprocess
 import sys
+import sysconfig
 from functools import lru_cache
 from pathlib import Path
+
+from testtorrent.packages import site_directories
 
 # Names every answer consumes, so the plan asks each run to bind them.
 ALWAYS_BOUND = (
@@ -23,7 +27,22 @@ ALWAYS_BOUND = (
     "env:LC_ALL",
     "env:LC_CTYPE",
     "env:TZ",
+    # Every installed distribution, as testmon binds them: an import that fails or a version
+    # asked for reads no file of the package that is not there.
+    "package:installed",
+    # Read by native code of the interpreter and the C library, which asks no mapping.
+    "env:OPENSSL_CONF",
+    "env:SSL_CERT_FILE",
+    "env:SSL_CERT_DIR",
+    "env:LD_LIBRARY_PATH",
+    "env:LD_PRELOAD",
+    "env:GCONV_PATH",
+    "env:LOCPATH",
+    "env:TZDIR",
+    "env:LANGUAGE",
 )
+# The name of the whole environment, for native code that may have read any of it.
+ENVIRONMENT = "*"
 PROTOCOL = 1
 # What runs and watches a test, some of it imported before anything watches.
 _TOOLS = ("pytest", "pytest-testmon", "coverage", "pluggy")
@@ -31,16 +50,26 @@ _TOOLS = ("pytest", "pytest-testmon", "coverage", "pluggy")
 PLUGINS = "pytest11-plugins"
 
 
-def value(slot: str) -> bytes | None:
+def value(slot: str, root: Path) -> bytes | None:
     """The bytes this machine has for an outside name, or None."""
     kind, _, name = slot.partition(":")
     match kind:
         case "env" if name == "TESTTORRENT_PLATFORM":
             return _platform().encode()
+        case "env" if name == ENVIRONMENT:
+            rows = sorted(k + b"=" + v for k, v in os.environb.items() if k != b"PYTEST_CURRENT_TEST")
+            return b"\0".join(rows)
         case "env":
             return os.environb.get(name.encode())
         case "package" if name == "cpython":
-            return sys.version.encode()
+            return _interpreter().encode()
+        case "package" if name == "installed":
+            return _installed(root).encode()
+        case "package" if name.startswith("system:"):
+            return _content(Path(name.removeprefix("system:")))
+        case "package" if name.startswith("there:"):
+            path = Path(name.removeprefix("there:"))
+            return b"directory" if path.is_dir() else b"file" if path.exists() else None
         case "package" if name == "testtorrent":
             return _prover().encode()
         case "package" if name == "testtorrent-protocol":
@@ -56,6 +85,50 @@ def value(slot: str) -> bytes | None:
                 return None
         case _:
             raise ValueError(f"unknown outside name: {slot}")
+
+
+def _content(path: Path) -> bytes | None:
+    """The digest of a file outside every root, or of the names of a directory there."""
+    try:
+        if path.is_dir():
+            names = sorted(n for n in os.listdir(path) if n != "__pycache__")
+            return _sha256(os.fsencode("\0".join(names))).encode()
+        return _sha256(path.read_bytes()).encode()
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=1)
+def _interpreter() -> str:
+    """The version, the executable, its library and every file of the standard library."""
+    built = Path(sysconfig.get_config_var("LIBDIR") or "", sysconfig.get_config_var("INSTSONAME") or "")
+    rows = [sys.version, *(str(_content(p)) for p in (Path(sys.executable).resolve(), built) if p.is_file())]
+    paths = sysconfig.get_paths()
+    for top in sorted({paths["stdlib"], paths["platstdlib"]}):
+        for directory, names, files in os.walk(top):
+            names[:] = sorted(n for n in names if n not in ("__pycache__", "site-packages", "dist-packages"))
+            for name in sorted(files):
+                path = Path(directory, name)
+                rows.append(f"{path.relative_to(top)} {_content(path)}")
+    return _sha256("\n".join(rows).encode())
+
+
+@lru_cache(maxsize=1)
+def _installed(root: Path) -> str:
+    """Distributions, the names on the package path, and the files there that run before any watch."""
+    rows = [f"{d.metadata['Name']}=={d.version}" for d in importlib.metadata.distributions()]
+    for top in (*site_directories(), site.getusersitepackages()):
+        if not os.path.isdir(top):
+            continue
+        for name in os.listdir(top):
+            if name == "__pycache__":
+                continue
+            rows.append(name)
+            if name.endswith(".pth") or name in ("sitecustomize.py", "usercustomize.py"):
+                # An editable install names the checkout, which is another path on another machine.
+                text = Path(top, name).read_bytes().replace(os.fsencode(str(root)), b"<root>")
+                rows.append(f"{name} {_sha256(text)}")
+    return _sha256("\n".join(sorted(rows)).encode())
 
 
 @lru_cache(maxsize=1)

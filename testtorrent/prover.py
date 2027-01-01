@@ -222,7 +222,7 @@ def serve(requests: BinaryIO, out: BinaryIO, options: list[str]) -> None:
         elif kind == "blocks":
             reply = prover.blocks(request["files"])
         elif kind == "bind":
-            held = binds.value(request["slot"])
+            held = binds.value(request["slot"], root)
             encoded = None if held is None else base64.b64encode(held).decode()
             reply = {"type": "bound", "id": request["id"], "value": encoded}
         else:
