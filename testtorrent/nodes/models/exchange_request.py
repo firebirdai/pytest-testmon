@@ -29,13 +29,10 @@ class ExchangeRequest(BaseModel):
     """
     ExchangeRequest
     """ # noqa: E501
-    roots: Annotated[List[Annotated[str, Field(strict=True)]], Field(max_length=1000)]
-    have: Annotated[List[Annotated[str, Field(strict=True)]], Field(max_length=1000)]
-    want: Annotated[List[Annotated[str, Field(strict=True)]], Field(max_length=1000)]
-    objects: Annotated[List[GraphObject], Field(max_length=1000)]
-    cursor: Optional[Annotated[str, Field(min_length=1, strict=True)]] = None
-    limit: Optional[Annotated[int, Field(le=1000, strict=True, ge=1)]] = 50
-    __properties: ClassVar[List[str]] = ["roots", "have", "want", "objects", "cursor", "limit"]
+    ids: Optional[Annotated[List[Annotated[str, Field(strict=True)]], Field(max_length=1000)]] = None
+    objects: Optional[Annotated[List[GraphObject], Field(max_length=1000)]] = None
+    want: Optional[Annotated[List[Annotated[str, Field(strict=True)]], Field(max_length=1000)]] = None
+    __properties: ClassVar[List[str]] = ["ids", "objects", "want"]
 
     model_config = ConfigDict(
         validate_by_name=True,
@@ -94,12 +91,9 @@ class ExchangeRequest(BaseModel):
             return cls.model_validate(obj)
 
         _obj = cls.model_validate({
-            "roots": obj.get("roots"),
-            "have": obj.get("have"),
-            "want": obj.get("want"),
+            "ids": obj.get("ids"),
             "objects": [GraphObject.from_dict(_item) for _item in obj["objects"]] if obj.get("objects") is not None else None,
-            "cursor": obj.get("cursor"),
-            "limit": obj.get("limit") if obj.get("limit") is not None else 50
+            "want": obj.get("want")
         })
         return _obj
 

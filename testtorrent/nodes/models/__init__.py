@@ -25,11 +25,8 @@ from testtorrent.nodes.models.collaboration_problem import CollaborationProblem
 from testtorrent.nodes.models.collaboration_problem_missing import CollaborationProblemMissing
 from testtorrent.nodes.models.completion_receipt import CompletionReceipt
 from testtorrent.nodes.models.completion_request import CompletionRequest
-from testtorrent.nodes.models.exchange_change import ExchangeChange
-from testtorrent.nodes.models.exchange_change_one_of import ExchangeChangeOneOf
-from testtorrent.nodes.models.exchange_change_one_of1 import ExchangeChangeOneOf1
-from testtorrent.nodes.models.exchange_page import ExchangePage
 from testtorrent.nodes.models.exchange_receipt import ExchangeReceipt
+from testtorrent.nodes.models.exchange_receipt_object_inner import ExchangeReceiptObjectInner
 from testtorrent.nodes.models.exchange_request import ExchangeRequest
 from testtorrent.nodes.models.graph_edge import GraphEdge
 from testtorrent.nodes.models.graph_node import GraphNode

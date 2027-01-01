@@ -242,10 +242,10 @@ PUT /v2/runs/7c9e6679-7425-40de-944b-e07fc1f90ae7
 
 When the receipt's state is `active` the server holds the root and the goals, and there is no
 exchange. When it is `syncing`, the run exchanges.
-A request names `roots`, what the sender holds (`have`), what it asks for (`want`)
-and the `objects` it sends, at most 1000 of each. The reply says whether everything under the
-roots is held, and lists changes: `need` for a node the server lacks, `accepted` for one it took,
-`object` for one asked for.
+A request names `ids` to check, `objects` to add, each `{"id", "node"}`, and `want`, the ids to
+fetch, at most 1000 of each and 1 MiB in all. The reply lists `need`, the ids asked about or refused
+that the server does not hold, `accepted`, the objects it took, and `object`, one for each `want` it
+holds. A node the server holds means everything under it is held.
 
 ```text
 POST /v2/runs/7c9e6679-7425-40de-944b-e07fc1f90ae7/exchanges
@@ -263,10 +263,11 @@ POST /v2/runs/7c9e6679-7425-40de-944b-e07fc1f90ae7/exchanges
 {% include "examples/one/ExchangeReceipt/need.json" %}
 ```
 
-The client sends what is needed as `objects`, each `{"id", "node"}`, and sends again from the
-newest reply until `complete` is true. A reply's `nextCursor` continues it as `cursor`. Shared
-children travel once. With a warm server, a changed file sends that file's node and the path to
-the root.
+The client walks its own tree by id: it asks about its roots, then about the children of each node
+the server needs, and never below a node the server holds. It then sends the needed nodes as
+`objects`, children first, because an object is accepted only when each child it names is held or
+accepted before it. Shared children travel once. With a warm server, a changed file sends that
+file's node and the path to the root.
 
 ## Ask
 
@@ -410,8 +411,8 @@ and follows from that plan's `eventCursor`. When the server no longer holds the 
 
 ### Fetch a node
 
-A node is fetched by name: `roots` names a node that reaches it and `want` names it. A report is
-fetched through its answer, only when it will be printed.
+A node is fetched by its id in `want`. A report is fetched through its answer, only when it will be
+printed.
 
 ```text
 POST /v2/runs/7c9e6679-7425-40de-944b-e07fc1f90ae7/exchanges

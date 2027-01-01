@@ -17,27 +17,21 @@ import pprint
 import re  # noqa: F401
 import json
 
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Any, ClassVar, Dict, List
 from typing_extensions import Annotated
+from testtorrent.nodes.models.graph_node import GraphNode
 from typing import Optional, Set
 from typing_extensions import Self
 from pydantic_core import to_jsonable_python
 
-class ExchangeChangeOneOf(BaseModel):
+class ExchangeReceiptObjectInner(BaseModel):
     """
-    ExchangeChangeOneOf
+    ExchangeReceiptObjectInner
     """ # noqa: E501
-    type: StrictStr
     id: Annotated[str, Field(strict=True)]
-    __properties: ClassVar[List[str]] = ["type", "id"]
-
-    @field_validator('type')
-    def type_validate_enum(cls, value):
-        """Validates the enum"""
-        if value not in set(['accepted', 'need']):
-            raise ValueError("must be one of enum values ('accepted', 'need')")
-        return value
+    node: GraphNode
+    __properties: ClassVar[List[str]] = ["id", "node"]
 
     @field_validator('id', mode="before")
     def id_validate_regular_expression(cls, value):
@@ -64,7 +58,7 @@ class ExchangeChangeOneOf(BaseModel):
 
     @classmethod
     def from_json(cls, json_str: str) -> Optional[Self]:
-        """Create an instance of ExchangeChangeOneOf from a JSON string"""
+        """Create an instance of ExchangeReceiptObjectInner from a JSON string"""
         return cls.from_dict(json.loads(json_str))
 
     def to_dict(self) -> Dict[str, Any]:
@@ -85,11 +79,14 @@ class ExchangeChangeOneOf(BaseModel):
             exclude=excluded_fields,
             exclude_none=True,
         )
+        # override the default output from pydantic by calling `to_dict()` of node
+        if self.node:
+            _dict['node'] = self.node.to_dict()
         return _dict
 
     @classmethod
     def from_dict(cls, obj: Optional[Dict[str, Any]]) -> Optional[Self]:
-        """Create an instance of ExchangeChangeOneOf from a dict"""
+        """Create an instance of ExchangeReceiptObjectInner from a dict"""
         if obj is None:
             return None
 
@@ -97,8 +94,8 @@ class ExchangeChangeOneOf(BaseModel):
             return cls.model_validate(obj)
 
         _obj = cls.model_validate({
-            "type": obj.get("type"),
-            "id": obj.get("id")
+            "id": obj.get("id"),
+            "node": GraphNode.from_dict(obj["node"]) if obj.get("node") is not None else None
         })
         return _obj
 

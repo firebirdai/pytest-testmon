@@ -373,7 +373,7 @@ def verdict(run: Publisher, item: pytest.Item, reports: Sequence[pytest.TestRepo
 def failure(
     asked: Asked,
     waiting: Mapping[str, PlanFragment],
-    fetch: Callable[[str, Sequence[str]], Sequence[GraphObject]],
+    fetch: Callable[[Sequence[str]], Sequence[GraphObject]],
 ) -> str:
     """Fetch the report a test that failed earlier printed: its set-up's, its call's or its clean-up's."""
     half = len(asked.required) // 2
@@ -391,10 +391,10 @@ def failure(
 _PRINTED: dict[str, str | None] = {}
 
 
-def _printed(answer: str, fetch: Callable[[str, Sequence[str]], Sequence[GraphObject]]) -> str | None:
+def _printed(answer: str, fetch: Callable[[Sequence[str]], Sequence[GraphObject]]) -> str | None:
     """Fetch the report of one answer, None when it has none."""
     if answer not in _PRINTED:
-        about = fetch(answer, [answer])[0].node.to_dict()
+        about = fetch([answer])[0].node.to_dict()
         reports = [edge["target"] for edge in about["edges"] if edge["role"] == "report"]
-        _PRINTED[answer] = fetch(answer, reports)[0].node.to_dict()["value"]["text"] if reports else None
+        _PRINTED[answer] = fetch(reports)[0].node.to_dict()["value"]["text"] if reports else None
     return _PRINTED[answer]

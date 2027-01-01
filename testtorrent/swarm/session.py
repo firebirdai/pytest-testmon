@@ -26,6 +26,7 @@ from testtorrent.nodes.models import (
     AttemptReceipt,
     CompletionReceipt,
     CompletionRequest,
+    ExchangeReceipt,
     ExchangeRequest,
     GraphObject,
     ObservationBatch,
@@ -44,8 +45,9 @@ __all__ = ["ApiException", "HTTPError", "Sent", "Session"]
 _TIMEOUT = (5.0, 60.0)
 _FEED_TIMEOUT = (5.0, 30.0)
 
-# At most this many nodes of each kind in one exchange.
+# At most this many nodes of each kind in one exchange, and this many bytes of objects.
 _EXCHANGE = 1000
+_BYTES = 900_000
 
 
 @dataclass(frozen=True)
@@ -93,28 +95,67 @@ class Session:
         self._held.update(node.id for node in nodes)
 
     def pin(self, nodes: Sequence[GraphObject], unasked: Sequence[GraphObject] = ()) -> None:
-        """Send `unasked` nodes at once, then what the server says it lacks until it holds them all."""
+        """Send `unasked` nodes at once, then walk down by id to what the server lacks and send it."""
         byid = {node.id: node for node in nodes}
-        under = {edge["target"] for node in byid.values() for edge in node.node.to_dict()["edges"]}
-        roots = [identity for identity in byid if identity not in under]
-        sending = list(unasked)[:_EXCHANGE]
-        cursor: str | None = None
-        while True:
-            request = ExchangeRequest(
-                roots=roots, have=[], want=[], objects=sending, limit=_EXCHANGE, cursor=cursor
-            )
-            self._requests += 1
-            self._nodes += len(sending)
-            reply = self._api.exchange_graph(self._run, request, _request_timeout=_TIMEOUT)
-            if reply.complete:
-                self.known(nodes)
-                return
-            changes = [change.to_dict() for change in reply.changes.data]
-            needed = [byid[c["id"]] for c in changes if c["type"] == "need" and c["id"] in byid]
-            cursor = reply.changes.meta.next_cursor
-            if not needed and cursor is None and not any(c["type"] == "accepted" for c in changes):
-                raise ApiException(status=409, reason="the exchange asks for nothing and is not complete")
-            sending = needed[:_EXCHANGE]
+        under = {identity: [edge["target"] for edge in node.node.to_dict()["edges"]] for identity, node in byid.items()}
+        children = {target for targets in under.values() for target in targets}
+        self._send(unasked)
+        # A held node means a held subtree, so nothing is asked below one.
+        asked = [identity for identity in byid if identity not in children and identity not in self._held]
+        seen = set(asked)
+        missing: dict[str, None] = {}
+        while asked:
+            need: set[str] = set()
+            for start in range(0, len(asked), _EXCHANGE):
+                need.update(self._exchange(ids=asked[start : start + _EXCHANGE]).need)
+            self._held.update(identity for identity in asked if identity not in need)
+            below = []
+            for identity in asked:
+                if identity not in need:
+                    continue
+                missing[identity] = None
+                for target in under[identity]:
+                    if target in byid and target not in seen and target not in self._held:
+                        seen.add(target)
+                        below.append(target)
+            asked = below
+        refused = self._send(_children_first(missing, under, byid))
+        if refused:
+            raise ApiException(status=409, reason=f"the server did not accept {len(refused)} nodes")
+
+    def _send(self, objects: Sequence[GraphObject]) -> list[str]:
+        """Add objects, as many requests as their number and size need; give those not accepted."""
+        refused: list[str] = []
+        batch: list[GraphObject] = []
+        size = 0
+        for node in objects:
+            length = len(node.to_json())
+            if batch and (len(batch) == _EXCHANGE or size + length > _BYTES):
+                refused += self._add(batch)
+                batch, size = [], 0
+            batch.append(node)
+            size += length
+        if batch:
+            refused += self._add(batch)
+        return refused
+
+    def _add(self, batch: list[GraphObject]) -> list[str]:
+        """Send one request of objects."""
+        reply = self._exchange(objects=batch)
+        self._held.update(reply.accepted)
+        return reply.need
+
+    def _exchange(
+        self,
+        ids: Sequence[str] = (),
+        objects: Sequence[GraphObject] = (),
+        want: Sequence[str] = (),
+    ) -> ExchangeReceipt:
+        """Make one exchange."""
+        self._requests += 1
+        self._nodes += len(objects)
+        request = ExchangeRequest(ids=list(ids), objects=list(objects), want=list(want))
+        return self._api.exchange_graph(self._run, request, _request_timeout=_TIMEOUT)
 
     def start(self, batch: AttemptBatch) -> Sequence[AttemptReceipt]:
         """Say which questions this run started; a start claims nothing."""
@@ -129,35 +170,13 @@ class Session:
         self._starts = number
         return receipts
 
-    def fetch(self, root: str, want: Sequence[str]) -> Sequence[GraphObject]:
+    def fetch(self, want: Sequence[str]) -> Sequence[GraphObject]:
         """Fetch nodes by name, such as a report that will be printed."""
-        return self._fetch([root], want)
-
-    def fetch_each(self, names: Sequence[str]) -> Sequence[GraphObject]:
-        """Fetch the nodes the plan names, each its own root."""
-        return [
-            node
-            for start in range(0, len(names), _EXCHANGE)
-            for node in self._fetch(names[start : start + _EXCHANGE], names[start : start + _EXCHANGE])
-        ]
-
-    def _fetch(self, roots: Sequence[str], want: Sequence[str]) -> Sequence[GraphObject]:
-        """Ask for named nodes, page by page."""
         found: list[GraphObject] = []
-        cursor: str | None = None
-        while True:
-            request = ExchangeRequest(
-                roots=list(roots), have=[], want=list(want), objects=[], limit=_EXCHANGE, cursor=cursor
-            )
-            self._requests += 1
-            reply = self._api.exchange_graph(self._run, request, _request_timeout=_TIMEOUT)
-            changes = [change.to_dict() for change in reply.changes.data]
-            found += [
-                GraphObject.from_dict({"id": c["id"], "node": c["node"]}) for c in changes if c["type"] == "object"
-            ]
-            cursor = reply.changes.meta.next_cursor
-            if cursor is None:
-                return found
+        for start in range(0, len(want), _EXCHANGE):
+            reply = self._exchange(want=want[start : start + _EXCHANGE]).to_dict()
+            found += [GraphObject.from_dict(node) for node in reply["object"]]
+        return found
 
     def complete(self, version: str, request: CompletionRequest) -> CompletionReceipt:
         """End the run at one plan version; a peer that was first makes this a 412."""
@@ -202,3 +221,22 @@ class Session:
     def reports(self) -> int:
         """Count the observation batches this run has sent."""
         return self._reports
+
+
+def _children_first(
+    missing: dict[str, None], under: dict[str, list[str]], byid: dict[str, GraphObject]
+) -> list[GraphObject]:
+    """Order the missing nodes so that each follows every missing child it names."""
+    ordered: list[GraphObject] = []
+    seen: set[str] = set()
+    for first in missing:
+        stack = [(first, False)]
+        while stack:
+            identity, done = stack.pop()
+            if done:
+                ordered.append(byid[identity])
+            elif identity not in seen:
+                seen.add(identity)
+                stack.append((identity, True))
+                stack.extend((target, False) for target in under[identity] if target in missing and target not in seen)
+    return ordered

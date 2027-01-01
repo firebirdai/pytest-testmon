@@ -59,7 +59,7 @@ class RunBinds:
     def bind_listed(self, questions: Sequence[str]) -> bool:
         """Learn the slots of the bind questions the plan lists and answer them."""
         slots: list[str] = []
-        for listed in self._session.fetch_each(questions):
+        for listed in self._session.fetch(questions):
             value = json.loads(listed.node.to_json())["value"]
             if value.get("rule") == "bind.process":
                 slots.append(value["parameters"]["slot"])

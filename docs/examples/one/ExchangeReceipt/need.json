@@ -1,1 +1,1 @@
-{"complete": false, "changes": {"data": [{"type": "need", "id": "f439124ddc502bd375d8fd52e8af1f29c1037f0e2fe8c959017a73cb811968af"}, {"type": "need", "id": "a8177076ceb80a53952fa665972b41f03dc52d93282eb48cee9a3b7a511477a7"}], "meta": {"nextCursor": null}}}
+{"need": ["f439124ddc502bd375d8fd52e8af1f29c1037f0e2fe8c959017a73cb811968af", "a8177076ceb80a53952fa665972b41f03dc52d93282eb48cee9a3b7a511477a7"], "accepted": [], "object": []}

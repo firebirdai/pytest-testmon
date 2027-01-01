@@ -17,9 +17,10 @@ import pprint
 import re  # noqa: F401
 import json
 
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Any, ClassVar, Dict, List
-from testtorrent.nodes.models.exchange_page import ExchangePage
+from typing_extensions import Annotated
+from testtorrent.nodes.models.exchange_receipt_object_inner import ExchangeReceiptObjectInner
 from typing import Optional, Set
 from typing_extensions import Self
 from pydantic_core import to_jsonable_python
@@ -28,9 +29,11 @@ class ExchangeReceipt(BaseModel):
     """
     ExchangeReceipt
     """ # noqa: E501
-    complete: StrictBool
-    changes: ExchangePage
-    __properties: ClassVar[List[str]] = ["complete", "changes"]
+    need: List[Annotated[str, Field(strict=True)]]
+    accepted: List[Annotated[str, Field(strict=True)]]
+    object: List[ExchangeReceiptObjectInner]
+    additional_properties: Dict[str, Any] = {}
+    __properties: ClassVar[List[str]] = ["need", "accepted", "object"]
 
     model_config = ConfigDict(
         validate_by_name=True,
@@ -62,8 +65,10 @@ class ExchangeReceipt(BaseModel):
         * `None` is only added to the output dict for nullable fields that
           were set at model initialization. Other fields with value `None`
           are ignored.
+        * Fields in `self.additional_properties` are added to the output dict.
         """
         excluded_fields: Set[str] = set([
+            "additional_properties",
         ])
 
         _dict = self.model_dump(
@@ -71,9 +76,17 @@ class ExchangeReceipt(BaseModel):
             exclude=excluded_fields,
             exclude_none=True,
         )
-        # override the default output from pydantic by calling `to_dict()` of changes
-        if self.changes:
-            _dict['changes'] = self.changes.to_dict()
+        # override the default output from pydantic by calling `to_dict()` of each item in object (list)
+        _items = []
+        if self.object:
+            for _item_object in self.object:
+                _items.append(_item_object.to_dict() if _item_object is not None else None)
+            _dict['object'] = _items
+        # puts key-value pairs in additional_properties in the top level
+        if self.additional_properties is not None:
+            for _key, _value in self.additional_properties.items():
+                _dict[_key] = _value
+
         return _dict
 
     @classmethod
@@ -86,9 +99,15 @@ class ExchangeReceipt(BaseModel):
             return cls.model_validate(obj)
 
         _obj = cls.model_validate({
-            "complete": obj.get("complete"),
-            "changes": ExchangePage.from_dict(obj["changes"]) if obj.get("changes") is not None else None
+            "need": obj.get("need"),
+            "accepted": obj.get("accepted"),
+            "object": [ExchangeReceiptObjectInner.from_dict(_item) for _item in obj["object"]] if obj.get("object") is not None else None
         })
+        # store additional fields in additional_properties
+        for _key in obj.keys():
+            if _key not in cls.__properties:
+                _obj.additional_properties[_key] = obj.get(_key)
+
         return _obj
 
 
