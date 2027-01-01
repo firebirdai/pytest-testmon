@@ -79,8 +79,8 @@ class Reporter:
             return
         facts: list[Fact] = []
         dependencies = self._group("dependencies", self._inputs(answer, facts), facts)
-        edges = {"question": answer.question, "declaration": answer.question}
-        edges["dependencies"] = dependencies
+        # No "declaration": it is optional when equal, and the store drops one of two edges to a target.
+        edges = {"question": answer.question, "dependencies": dependencies}
         for output, closure in answer.outputs.items():
             facts.extend(closure)
             edges[f"output:{output}"] = closure[-1].id
