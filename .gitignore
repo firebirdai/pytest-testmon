@@ -1,7 +1,2 @@
-pydust.build.zig
-zig-out/
-.zig-cache/
-*.so
 __pycache__/
 dist/
-pydust/

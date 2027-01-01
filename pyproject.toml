@@ -2,26 +2,11 @@
 name = "testtorrent"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["httpx>=0.28", "httpx-sse>=0.4", "attrs>=24", "python-dateutil>=2.9", "pytest>=8"]
-
-[project.entry-points.pytest11]
-testtorrent = "testtorrent.plugin"
+dependencies = ["pytest>=8"]
 
 [tool.poetry]
 packages = [{ include = "testtorrent" }]
-include = [{ path = "testtorrent/*.so", format = "wheel" }]
 
-[tool.poetry.build]
-script = "build.py"
-
-# The one place the Zig version is decided: Pydust's own pyproject installs ziglang >=0.15.1,<0.16.
 [build-system]
-requires = ["poetry-core>=2", "ziggy-pydust==0.26.0", "setuptools"]
+requires = ["poetry-core>=2"]
 build-backend = "poetry.core.masonry.api"
-
-[tool.pydust]
-self_managed = true
-
-# Pydust 0.26.0 registers a pytest plugin that pytest 9 refuses; it is a build tool here, not a test plugin.
-[tool.pytest.ini_options]
-addopts = "-p no:pydust"
