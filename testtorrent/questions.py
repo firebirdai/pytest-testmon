@@ -42,7 +42,7 @@ def for_test(name: Names, file: str, test: str) -> OfTest:
 
     setup = question("setup", "setup", [])
     requires: list[JSON] = [{"role": "requires:setup", "target": setup.id}]
-    call = question("call", "execution", requires)
+    call = question("call", "body", requires)
     return OfTest(setup, call, question("cleanup", "cleanup", requires))
 
 

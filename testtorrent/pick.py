@@ -36,8 +36,8 @@ class Pick:
             files = unasked if listed.answer is None else uncovered
             files.setdefault(str(question.parameters["file"]), []).append(question)
         tiers = (
-            [f for f, qs in unasked.pairs() if not any(q.id in busy for q in qs)],
-            [f for f, qs in unasked.pairs() if not all(q.id in busy for q in qs)],
+            [f for f, qs in unasked.items() if not any(q.id in busy for q in qs)],
+            [f for f, qs in unasked.items() if not all(q.id in busy for q in qs)],
             list(unasked),
         )
         for files in tiers:

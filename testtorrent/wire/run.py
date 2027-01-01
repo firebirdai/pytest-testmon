@@ -55,15 +55,18 @@ class Runs:
             for change in plan.changes.data
             if isinstance(change, PlanChangeType0)
         )
-        summary = plan.summary
+        rules = plan.summary.rules
+        # Binds and splits are handshakes: only this client's rules count as found or to ask.
+        counted = [] if isinstance(rules, Unset) else list(rules.additional_properties.items())
+        ours = [counts for rule, counts in counted if rule.startswith("testtorrent.")]
         return Page(
             listed,
             plan.version,
             plan.event_cursor,
             plan.changes.meta.next_cursor,
-            summary.failed,
-            summary.satisfied + summary.failed,
-            summary.discover + summary.blocked + summary.runnable,
+            plan.summary.failed,
+            sum(c.satisfied + c.failed for c in ours),
+            sum(c.discover + c.blocked + c.runnable for c in ours),
         )
 
     def want(self, run: str, ids: Sequence[str]) -> Mapping[str, Question]:

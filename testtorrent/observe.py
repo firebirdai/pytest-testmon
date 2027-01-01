@@ -103,7 +103,8 @@ class _Watch:
         # Compiled files are made from a source that is consumed itself.
         read = [f for f in files if not _compiled(str(f["slot"]))]
         facts += [f for f in read if str(f["slot"]) not in whole]
-        names = [*parts, *packages, *ALWAYS_BOUND]
+        facts += parts
+        names = [*packages, *ALWAYS_BOUND]
         names += [f"env:{name}" for name in seen.environment]
         names += [f"listing:{directory}" for directory in seen.listed]
         facts += [{"slot": name} for name in names]
@@ -112,9 +113,9 @@ class _Watch:
             return Consumption(not_shared="whole environment listed")
         return Consumption(tuple(unique[key] for key in sorted(unique)))
 
-    def _parts(self, seen: Seen) -> tuple[list[str], set[str]]:
-        """Part slots for what ran, and the file slots those parts stand in for."""
-        parts: list[str] = []
+    def _parts(self, seen: Seen) -> tuple[list[dict[str, JSON]], set[str]]:
+        """Each part that ran with its content, and the file slots those parts stand in for."""
+        parts: list[dict[str, JSON]] = []
         replaced: set[str] = set()
         for file, names in seen.functions.items():
             relative = Path(file).relative_to(self.root).as_posix()
@@ -125,13 +126,18 @@ class _Watch:
             for name in names:
                 slot = f"python-function:{name.split('.<locals>')[0]}"
                 if slot in known:
-                    kind, _, function = slot.partition(":")
-                    parts.append(f"{kind}:{relative}:{function}")
+                    parts.append(_part(relative, slot, known[slot]))
             # Only an import seen here, and no read of its text, narrows a whole file.
             if file in seen.imported and file not in seen.read:
-                parts.append(f"{MODULE}:{relative}")
+                parts.append(_part(relative, MODULE, known[MODULE]))
                 replaced.add(f"file:{relative}")
         return parts, replaced
+
+
+def _part(file: str, slot: str, digest: str) -> dict[str, JSON]:
+    """`python-function:<file>:<name>`, as the server looks a part up."""
+    kind, _, name = slot.partition(":")
+    return {"slot": f"{kind}:{file}:{name}", "digest": digest}
 
 
 def _loaded(root: Path) -> list[str]:
@@ -162,6 +168,7 @@ def _bound() -> list[str]:
     devices = ["/etc/locale.alias", "/dev/null", "/dev/urandom"]
     # `os.fork` reads this process's own status to count its threads.
     own = f"/proc/{os.getpid()}/stat"
-    return sorted(
-        {sys.base_prefix, sys.prefix, sys.exec_prefix, *system, *devices, own}
-    )
+    # An editable install of this client puts its own directory on the import path.
+    client = str(Path(__file__).resolve().parents[1])
+    interpreter = {sys.base_prefix, sys.prefix, sys.exec_prefix}
+    return sorted({*interpreter, client, *system, *devices, own})

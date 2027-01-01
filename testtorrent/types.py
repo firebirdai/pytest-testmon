@@ -102,6 +102,8 @@ class Answer:
     outputs: Mapping[str, tuple[Fact, ...]] = field(default_factory=dict)
     report: str | None = None
     covers: Mapping[str, str] = field(default_factory=dict)
+    # False for a bind or a split: a handshake, not counted as asked.
+    asks: bool = True
 
 
 @dataclass(frozen=True)

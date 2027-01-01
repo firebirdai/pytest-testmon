@@ -1,6 +1,7 @@
 """Tests of observe, each named by a sentence of the model or the README."""
 
 import builtins
+import importlib
 import os
 import pickle
 import socket
@@ -165,7 +166,9 @@ def test_one_function_and_the_module_without_function_bodies_are_consumed_precis
     """One function and the module without function bodies are consumed precisely from Python 3.12; below it the whole file is."""
     slots = _slots(watched(_import_and_run))
     assert "python-function:sample_module.py:ran" in slots
-    assert "python-module:sample_module.py" in slots
+    assert "python-function:sample_module.py:<module>" in slots
+    # Without its content a part travels as absent and never holds.
+    assert slots["python-function:sample_module.py:ran"]
     assert "file:sample_module.py" not in slots
 
 
@@ -415,3 +418,43 @@ def test_a_file_s_times_are_not_consumed(watched: Watched, root: Path) -> None:
     before = _slots(watched(body))
     os.utime(root / "data.txt", (1, 1))
     assert _slots(watched(body)) == before
+
+
+# §5 one rule
+def test_what_pytest_asks_of_version_control_and_of_a_deleted_descriptor_names_nothing(tmp_path: Path) -> None:
+    """A question about `.git` being a virtual environment, or a descriptor of a deleted file, is still shared."""
+    native = importlib.import_module("testtorrent._native")
+    (tmp_path / ".git").mkdir()
+    at = f"AT_FDCWD<{tmp_path}>"
+    trace = tmp_path.parent / f"{tmp_path.name}.trace"
+    trace.write_text(
+        f'7 newfstatat({at}, "{tmp_path}/.git", {{st_mode=S_IFDIR}}, 0) = 0\n'
+        f'7 newfstatat({at}, "{tmp_path}/.git/pyvenv.cfg", 0x1, 0) = -1 ENOENT (x)\n'
+        '7 newfstatat(6</tmp/#19>(deleted), "", {st_mode=S_IFREG}, AT_EMPTY_PATH) = 0\n'
+    )
+    assert "not_shared" not in native.consumed(str(tmp_path), str(trace), "")
+    trace.write_text(f'7 openat({at}, "{tmp_path}/.git/HEAD", O_RDONLY) = 3\n')
+    assert "a file outside the root" in native.consumed(str(tmp_path), str(trace), "")
+
+
+# §5 one rule
+def test_the_cache_pytest_writes_beside_the_project_is_in_no_root_and_consumed_by_nothing(tmp_path: Path) -> None:
+    """A second run in the same directory has the same root: pytest's own cache is not part of it."""
+    native = importlib.import_module("testtorrent._native")
+    before = native.Project(str(tmp_path), "", "").root()
+    (tmp_path / ".pytest_cache").mkdir()
+    assert native.Project(str(tmp_path), "", "").root() == before
+    trace = tmp_path.parent / f"{tmp_path.name}.trace"
+    trace.write_text(f'7 newfstatat(AT_FDCWD<{tmp_path}>, "{tmp_path}/.pytest_cache/pyvenv.cfg", 0x1, 0) = -1 ENOENT (x)\n')
+    assert "pytest_cache" not in native.consumed(str(tmp_path), str(trace), "")
+
+
+# §5 outside the root
+def test_looking_into_the_client_s_own_install_directory_does_not_stop_sharing(tmp_path: Path) -> None:
+    """An editable install puts the client's directory on the import path; every import looks there."""
+    native = importlib.import_module("testtorrent._native")
+    observe = importlib.import_module("testtorrent.observe")
+    installed = Path(str(observe.__file__)).resolve().parents[1]
+    trace = tmp_path / "trace"
+    trace.write_text(f'7 newfstatat(AT_FDCWD<{tmp_path}>, "{installed}", {{st_mode=S_IFDIR|0755}}, 0) = 0\n')
+    assert "not_shared" not in native.consumed(str(tmp_path / "root"), str(trace), "\n".join(observe._bound()))

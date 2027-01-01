@@ -4,7 +4,11 @@ import hashlib
 import json
 from pathlib import Path
 
+from collections.abc import Callable
+
 from testtorrent import _native
+from testtorrent.questions import discovery, for_test
+from testtorrent.wire.models import GraphObject
 
 Value = str | int | dict[str, str] | None
 Node = dict[str, str | dict[str, Value] | list[dict[str, str]]]
@@ -182,3 +186,11 @@ def test_a_question_s_parameters_name_its_test_file(tmp_path: Path) -> None:
     project = walked(tmp_path, "tests/test_a.py")
     [asked] = [node for node in under(project, project.goals()).values() if node["kind"] == "question"]
     assert asked["value"]["parameters"] == {"file": "tests/test_a.py"}
+
+
+# server contract
+def test_every_question_the_client_names_is_one_the_server_s_document_describes(native_name: Callable[[str], str]) -> None:
+    """A question's phase is one of the server's: a document-typed client can read it back."""
+    tests = for_test(native_name, "test_a.py", "test_a.py::test_a")
+    for fact in (discovery(native_name, "test_a.py"), tests.setup, tests.call, tests.cleanup):
+        GraphObject.from_dict({"id": fact.id, "node": fact.node})

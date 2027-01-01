@@ -25,12 +25,14 @@ class Trouble:
 
 @dataclass(frozen=True)
 class Left:
-    """How one peer left; grows only with its troubles."""
+    """How one peer left; grows with its troubles and the questions it asked."""
 
     receipt: Receipt
     troubles: tuple[Trouble, ...] = ()
     duplicates: int = 0
     new: int = 0
+    # The ids this peer asked, 32 bytes each: two peers naming one is a duplicate start.
+    ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,7 @@ def _verdict(settings: Settings, session: Session, opened: Opened) -> int:
     failed = bool(before.failures)
     reasons: Counter[str] = Counter()
     asked = duplicates = new = 0
+    ids: set[str] = set()
     for peer, left_with in left:
         if isinstance(left_with, Trouble):
             session.say(terminal.failure(peer, left_with.question, left_with.reason))
@@ -94,7 +97,8 @@ def _verdict(settings: Settings, session: Session, opened: Opened) -> int:
             continue
         receipt = left_with.receipt
         asked += receipt.asked
-        duplicates += left_with.duplicates
+        duplicates += left_with.duplicates + len(ids & left_with.ids)
+        ids |= left_with.ids
         new += left_with.new
         reasons.update(receipt.not_shared)
         for trouble in (*left_with.troubles, *_unbalanced(receipt)):
@@ -106,7 +110,8 @@ def _verdict(settings: Settings, session: Session, opened: Opened) -> int:
     if duplicates:
         session.say(terminal.duplicates(duplicates))
     questions = after.found + after.to_ask
-    found = max(questions - (asked - duplicates), 0)
+    # A question a dead peer never answered is neither found nor asked.
+    found = max(min(questions - (asked - duplicates), after.found), 0)
     facts = opened.held + opened.new + new
     session.say(terminal.last(found, asked, opened.new + new, facts))
     return int(failed)

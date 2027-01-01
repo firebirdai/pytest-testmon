@@ -1,11 +1,12 @@
 """Tests of parent, each named by a sentence of the model or the README. An empty body fails."""
 
+from dataclasses import replace
 from pathlib import Path
 
 from session import Fake
 from session import run as _run
 
-from testtorrent.parent import Trouble
+from testtorrent.parent import Standing, Trouble
 from testtorrent.settings import cores, read
 
 
@@ -104,3 +105,19 @@ def test_the_parent_starts_one_peer_for_each_processor_core() -> None:
     peers = read(env, Path.cwd()).peers
     assert peers == cores() >= 1
     assert _run(Fake(asked=1, total=10_000), peers=peers)[1][-1].split()[2] == f"{peers}"
+
+
+# §6; run D
+def test_a_question_two_peers_of_one_invocation_asked_is_a_duplicate_start() -> None:
+    """A question two peers of one invocation asked is a duplicate start."""
+    fake = Fake(asked=1)
+    fake.left = replace(fake.left, ids=frozenset({"q1"}))
+    assert "duplicate starts: 2" in _run(fake, peers=3)[1]
+
+
+# §6; run A
+def test_a_question_a_dead_peer_never_answered_is_not_printed_as_found() -> None:
+    """A question a dead peer never answered is not printed as found."""
+    fake = Fake(dies=True)
+    fake.standing = lambda opened: Standing(0, 4)
+    assert _run(fake)[1][-1].startswith("0 found, 0 asked")

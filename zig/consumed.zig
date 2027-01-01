@@ -6,6 +6,7 @@ const ensure = @import("ensure.zig");
 
 const Dependency = struct { slot: []const u8, digest: ?[]const u8 };
 
+const version_control_probes = [_][]const u8{ ".git", ".git/pyvenv.cfg", ".git/conda-meta/history" };
 const builtin_bound = [_][]const u8{ "/dev/null", "/dev/random", "/dev/urandom", "/proc/self", "/etc/ld.so.preload" };
 
 /// Holds the names one question touched, and nothing of the project beyond them.
@@ -78,6 +79,8 @@ const Reading = struct {
         const first = try self.quoted(args) orelse return;
         // An empty path asks about the descriptor itself: a pipe or a socket has no name.
         if (first.text.len == 0 and annotated(args[0..first.at]) == null) return;
+        // A descriptor of a deleted file has no name; whatever opened it by name was traced.
+        if (first.text.len == 0 and std.mem.indexOf(u8, args[0..first.at], "(deleted)") != null) return;
         const path = try self.resolve(args[0..first.at], first.text);
         if (is(name, &.{ "mkdir", "mkdirat", "mknod", "mknodat" })) {
             if (!failed) try self.created.put(self.arena, path, {});
@@ -149,7 +152,7 @@ const Reading = struct {
     }
 
     fn read(self: *Reading, path: []const u8, absent: bool) anyerror!void {
-        if (self.created.contains(path) or std.mem.indexOf(u8, path, "/__pycache__") != null) return;
+        if (self.created.contains(path) or isCache(path)) return;
         for (builtin_bound) |prefix| if (under(path, prefix) != null) return;
         if (isInstalled(path)) {
             if (!absent) try self.installed.put(self.arena, path, {});
@@ -159,7 +162,11 @@ const Reading = struct {
         var inner = std.mem.tokenizeScalar(u8, self.bound, '\n');
         while (inner.next()) |prefix| if (under(path, prefix) != null and under(self.root, prefix) == null) return;
         if (under(path, self.root)) |relative| {
-            if (std.mem.eql(u8, relative, ".git") or std.mem.startsWith(u8, relative, ".git/")) return self.refuse("a file outside the root");
+            if (std.mem.eql(u8, relative, ".git") or std.mem.startsWith(u8, relative, ".git/")) {
+                // Whether a directory is a virtual environment, as pytest's collection asks of each.
+                for (version_control_probes) |probe| if (std.mem.eql(u8, relative, probe)) return;
+                return self.refuse("a file outside the root");
+            }
             if (absent) return self.note("file", relative, null);
             const stat = std.fs.cwd().statFile(path) catch return self.refuse("a file gone before it was read");
             if (stat.kind == .directory) return self.listing(path);
@@ -173,7 +180,7 @@ const Reading = struct {
     }
 
     fn listing(self: *Reading, path: []const u8) !void {
-        if (self.created.contains(path) or std.mem.indexOf(u8, path, "/__pycache__") != null) return;
+        if (self.created.contains(path) or isCache(path)) return;
         if (isInstalled(path)) return self.installed.put(self.arena, path, {});
         const relative = under(path, self.root) orelse return self.read(path, false);
         var dir = std.fs.cwd().openDir(path, .{ .iterate = true }) catch return self.refuse("a directory gone before it was listed");
@@ -200,6 +207,11 @@ const Reading = struct {
 fn is(name: []const u8, names: []const []const u8) bool {
     for (names) |each| if (std.mem.eql(u8, name, each)) return true;
     return false;
+}
+
+/// A cache the interpreter or pytest writes beside the project; no part of a root.
+fn isCache(path: []const u8) bool {
+    return std.mem.indexOf(u8, path, "/__pycache__") != null or std.mem.indexOf(u8, path, "/.pytest_cache") != null;
 }
 
 fn isInstalled(path: []const u8) bool {

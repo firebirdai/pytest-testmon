@@ -3,6 +3,8 @@
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
 from uuid import UUID
 
 from testtorrent.ensure import accepted, ensure, exchange
@@ -11,6 +13,8 @@ from testtorrent.types import JSON, Answer, Counts, Fact, Outcome, Server, Start
 from testtorrent.wire import AuthenticatedClient
 from testtorrent.wire.api.collaboration import contribute_observations
 from testtorrent.wire.models import ObservationBatch, ObservationBatchItemsItem
+
+type Announce = Callable[[Sequence[str]], list[Started]]
 
 FAN = 256
 TYPES = {"file": "file", "listing": "directory", "env": "environment", "package": "package"}
@@ -25,15 +29,36 @@ class Disagreement:
     standing: str
 
 
-class Reporter:
-    """Holds three ids for each question asked; waiting answers only until the next report."""
+class Establishes(Protocol):
+    """The handshakes an answer needs before it can hold: `outside.Outside`."""
 
-    def __init__(self, client: AuthenticatedClient, run: str, name: Callable[[str], str]) -> None:
+    def bound(self, slot: str) -> tuple[tuple[Fact, ...], Answer]: ...
+
+    def split(self, path: Path) -> tuple[tuple[Fact, ...], Answer]: ...
+
+
+class Reporter:
+    """Holds three ids for each question asked, and each handshake and file part its answers read."""
+
+    def __init__(
+        self,
+        client: AuthenticatedClient,
+        run: str,
+        name: Callable[[str], str],
+        outside: Establishes | None = None,
+        announce: Announce | None = None,
+        directory: Path = Path(),
+    ) -> None:
+        self._outside = outside
+        self._announce = announce
+        self._directory = directory
+        self._established: dict[str, Answer] = {}
+        self.parts: set[Path] = set()
         self._client = client
         self._run = run
         self._name = name
         self._batch = 0
-        self._waiting: list[tuple[ObservationBatchItemsItem, list[Fact]]] = []
+        self._waiting: list[tuple[ObservationBatchItemsItem, list[Fact], bool]] = []
         self._asked: dict[str, tuple[str, Outcome] | None] = {}
         self._awaiting: dict[str, str] = {}
         self._not_shared: Counter[str] = Counter()
@@ -42,11 +67,15 @@ class Reporter:
         self.disagreements: list[Disagreement] = []
 
     def land(self, answer: Answer, started: Started) -> None:
-        self._failed += answer.outcome == "fail"
+        self._failed += answer.asks and answer.outcome == "fail"
         reason = answer.consumption.not_shared
         if reason is not None:
             self._asked[answer.question] = None
             self._not_shared[reason] += 1
+            # Its questions still join this run: the server takes one only when it holds its fact.
+            closures = answer.outputs.values()
+            found = [f for facts in closures for f in facts if f.node["kind"] == "question"]
+            ensure(self._client, self._run, found)
             return
         facts: list[Fact] = []
         dependencies = self._group("dependencies", self._inputs(answer, facts), facts)
@@ -68,22 +97,24 @@ class Reporter:
             "outcome": answer.outcome,
         }
         evidence = self._fact("observation", value, edges, facts)
-        self._asked[answer.question] = (dependencies, answer.outcome)
+        if answer.asks:
+            self._asked[answer.question] = (dependencies, answer.outcome)
         report = ObservationBatchItemsItem(
             attempt=UUID(started.attempt),
             generation=started.generation,
             question=answer.question,
             evidence=evidence,
         )
-        self._waiting.append((report, facts))
+        self._waiting.append((report, facts, answer.asks))
         self.flush()
 
     def flush(self) -> None:
         """One batch of everything already waiting; its facts are held before it is sent."""
         if not self._waiting:
             return
-        ensure(self._client, self._run, [f for _, facts in self._waiting for f in facts])
-        reports = [report for report, _ in self._waiting]
+        ensure(self._client, self._run, [f for _, facts, _ in self._waiting for f in facts])
+        reports = [report for report, _, _ in self._waiting]
+        asks = [counted for _, _, counted in self._waiting]
         body = ObservationBatch(items=reports)
         number = self._batch + 1
         receipts = accepted(
@@ -93,7 +124,9 @@ class Reporter:
         ).data
         self._batch = number
         self._waiting = []
-        for report, receipt in zip(reports, receipts, strict=True):
+        for report, counted, receipt in zip(reports, asks, receipts, strict=True):
+            if not counted:
+                continue
             disposition = receipt.disposition.value
             if disposition == "rediscover":
                 self._not_shared[disposition] += 1
@@ -106,6 +139,38 @@ class Reporter:
             elif receipt.decision:
                 self._compare(report.question, receipt.decision)
 
+    def _establish(self, facts: tuple[Fact, ...], answer: Answer) -> None:
+        """Start and report one handshake, unless this run or another already has."""
+        if answer.question in self._established or self._announce is None:
+            return
+        self._established[answer.question] = answer
+        ensure(self._client, self._run, list(facts))
+        (started,) = self._announce([answer.question])
+        if started.disposition != "already answered":
+            self.land(answer, started)
+
+    def _slot(self, slot: str, digest: object) -> tuple[str, object, str | None]:
+        """The name, content and presence a dependency travels with."""
+        kind, _, name = slot.partition(":")
+        outside = kind in ("env", "package") or (kind == "listing" and name.startswith("/"))
+        if kind == "python-function" and self._outside is not None:
+            path = self._directory / name.rpartition(":")[0]
+            self.parts.add(path)
+            self._establish(*self._outside.split(path))
+        if not outside or self._outside is None:
+            return slot, digest, None
+        facts, answer = self._outside.bound(slot)
+        self._establish(facts, answer)
+        if kind == "listing":
+            return slot, None, "withheld"
+        value = answer.outputs["value"][-1].node["value"]
+        assert isinstance(value, Mapping)
+        return f"answer:{answer.question}", value["digest"], None
+
+    def announce(self, questions: Sequence[str]) -> list[Started]:
+        assert self._announce is not None
+        return self._announce(questions)
+
     def hear(self, answered: Mapping[str, str]) -> None:
         """Compare what peers answered with what this peer asked."""
         for question, standing in answered.items():
@@ -114,6 +179,9 @@ class Reporter:
 
     def asked(self, question: str) -> bool:
         return question in self._asked
+
+    def ids(self) -> frozenset[str]:
+        return frozenset(self._asked)
 
     def counts(self) -> Counts:
         return Counts(
@@ -147,15 +215,16 @@ class Reporter:
     def _inputs(self, answer: Answer, facts: list[Fact]) -> dict[str, str]:
         leaves: list[str] = []
         for consumed in answer.consumption.consumed:
-            slot = str(consumed["slot"])
-            digest = consumed.get("digest")
+            name = str(consumed["slot"])
+            slot, digest, presence = self._slot(name, consumed.get("digest"))
+            default = "present" if digest else "absent"
             value: dict[str, JSON] = {
                 "slot": slot,
-                "type": consumed.get("type") or TYPES.get(slot.partition(":")[0], "name"),
-                "presence": consumed.get("presence") or ("present" if digest else "absent"),
+                "type": consumed.get("type") or TYPES.get(name.partition(":")[0], "name"),
+                "presence": presence or consumed.get("presence") or default,
             }
             if digest:
-                value["digest"] = digest
+                value["digest"] = str(digest)
             leaves.append(self._fact("input", value, {}, facts))
         return _numbered(sorted(set(leaves)))
 

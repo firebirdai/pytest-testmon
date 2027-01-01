@@ -2,6 +2,7 @@
 
 import random
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 
@@ -9,7 +10,7 @@ from testtorrent.answer import Answerer
 from testtorrent.ensure import Walk, connect, ensure_root
 from testtorrent.feed import Events
 from testtorrent.observe import Consumed, Observer
-from testtorrent.outside import Outside
+from testtorrent.outside import Outside, holding_among
 from testtorrent.parent import Left, Standing, Trouble
 from testtorrent.peer import Parts, Tools, run_peer
 from testtorrent.pick import Pick
@@ -51,6 +52,8 @@ class Swarm:
         self._project = project
         self._environment = environment
         self._keep = keep
+        self._own: tuple[Runs, Outside, Reporter] | None = None
+        self._bound: set[str] = set()
 
     def traceable(self) -> bool:
         return self._observer.unavailable() is None
@@ -70,11 +73,38 @@ class Swarm:
             )
 
     def standing(self, opened: Opened) -> Standing:
-        # A client of its own each time, so that no connection is open when a peer is forked.
-        with connect(self._settings.url, self._settings.api_key) as client:
+        runs, outside, report = self._ensured(opened)
+        # The ensure step's own binds and owed splits, so that its plan says what holds.
+        while answers := [
+            a
+            for a in outside.answer(runs.read(opened.run, None, 1000))
+            if a.question not in self._bound
+        ]:
+            self._bound.update(a.question for a in answers)
+            by_question = {a.question: a for a in answers}
+            for started in report.announce(list(by_question)):
+                report.land(by_question[started.question], started)
+        found, to_ask, failures = standing(runs, opened.run)
+        return Standing(found, to_ask, tuple(failures))
+
+    def _ensured(self, opened: Opened) -> tuple[Runs, Outside, Reporter]:
+        """What reads and binds for the ensure step's run: one of each, as its batches are numbered."""
+        if self._own is None:
+            directory = self._settings.directory
+            # Its connection idles while the peers are forked; a child never uses or closes it.
+            client = connect(self._settings.url, self._settings.api_key)
             runs = Runs(client, self._environment, self._keep)
-            found, to_ask, failures = standing(runs, opened.run)
-            return Standing(found, to_ask, tuple(failures))
+
+            def holding(digest: str) -> Path | None:
+                # The ensure step is the part that may read the whole project.
+                return holding_among(directory.rglob("*.py"), digest)
+
+            key = opened.digest_key
+            outside = Outside(runs, opened.run, directory, key, self._name, holding)
+            pick = Pick(runs, opened.run, random.Random())
+            report = Reporter(client, opened.run, self._name, outside, pick.announce, directory)
+            self._own = (runs, outside, report)
+        return self._own
 
     def release(self, run: str) -> None:
         with connect(self._settings.url, self._settings.api_key) as client:
@@ -84,21 +114,27 @@ class Swarm:
         with connect(self._settings.url, self._settings.api_key) as client:
             runs = Runs(client, self._environment, self._keep)
             run = str(uuid4())
-            reporter = Reporter(client, run, self._name)
+            directory = self._settings.directory
+            reporters: list[Reporter] = []
 
             def equip(joined: Opened) -> Tools:
                 pick = Pick(runs, run, random.Random())
-                return Tools(
-                    feed=Events(client, run, joined.event_cursor),
-                    pick=pick,
-                    answering=Answerer(
-                        self._pytest, self._observer, self._name, pick.announce, Consumption()
-                    ),
-                    outside=Outside(runs, run, self._settings.directory, joined.digest_key, self._name),
-                    report=reporter,
+
+                def holding(digest: str) -> Path | None:
+                    # Only a file this peer's own answers read.
+                    return holding_among(reporters[0].parts, digest)
+
+                outside = Outside(runs, run, directory, joined.digest_key, self._name, holding)
+                report = Reporter(client, run, self._name, outside, pick.announce, directory)
+                reporters.append(report)
+                answering = Answerer(
+                    self._pytest, self._observer, self._name, pick.announce, Consumption()
                 )
+                feed = Events(client, run, joined.event_cursor)
+                return Tools(feed, pick, answering, outside, report)
 
             receipt = run_peer(Parts(runs, run, opened.root, opened.goals, equip))
+        reporter = reporters[0]
         troubles = list(self._pytest.troubles())
         failed = reporter.counts().failed
         if failed and not troubles:
@@ -106,4 +142,4 @@ class Swarm:
         for found in reporter.disagreements:
             reason = f"disagreement: {found.asked} here, {found.standing} stands"
             troubles.append(Trouble(found.question, reason))
-        return Left(receipt, tuple(troubles))
+        return Left(receipt, tuple(troubles), ids=reporter.ids())

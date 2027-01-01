@@ -173,9 +173,9 @@ pub const Walk = struct {
     }
 };
 
-/// Never part of a root: version control's own directory and the interpreter's compiled files.
+/// Never part of a root: version control's own directory, the interpreter's compiled files and pytest's cache.
 pub fn skipped(entry: []const u8) bool {
-    return std.mem.eql(u8, entry, ".git") or std.mem.eql(u8, entry, "__pycache__");
+    return std.mem.eql(u8, entry, ".git") or std.mem.eql(u8, entry, "__pycache__") or std.mem.eql(u8, entry, ".pytest_cache");
 }
 
 /// SHA-256 of a file's bytes, read in pieces; null when it cannot be read as a file.

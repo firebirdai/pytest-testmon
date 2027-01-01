@@ -1,6 +1,12 @@
 """Tests of outside, each named by a sentence of the model or the README."""
 
-from testtorrent.outside import MODULE, split_config, split_python
+from pathlib import Path
+
+from testtorrent._native import name
+from testtorrent.ensure import connect
+from testtorrent.outside import MODULE, Outside, split_config, split_python
+from testtorrent.report import Reporter
+from testtorrent.wire.run import Runs
 
 
 # §2 table
@@ -72,3 +78,26 @@ def test_outside_names_are_bound_before_the_questions_that_wait_on_them_are_read
     """Outside names are bound before the questions that wait on them are read."""
     # Failing: needs the real server and the other units
     raise NotImplementedError("no body yet")
+
+
+def _outside(directory: Path) -> Outside:
+    server = Runs(connect("http://unused", "key"), "tests", "")
+    return Outside(server, "run", directory, "00" * 32, name)
+
+
+# run B; §6
+def test_a_bind_is_a_handshake_and_is_not_counted_as_asked(tmp_path: Path) -> None:
+    """A bind is a handshake and is not counted as asked."""
+    _, answer = _outside(tmp_path).bound("env:TZ")
+    assert not answer.asks
+
+
+# docs/server.md: a name outside the root
+def test_a_dependency_on_an_environment_name_travels_as_the_answer_of_its_bind(tmp_path: Path) -> None:
+    """A dependency on an environment name travels as the answer of its bind, with that answer's content."""
+    outside = _outside(tmp_path)
+    ((fact,), answer) = outside.bound("env:TZ")
+    reporter = Reporter(connect("http://unused", "key"), "run", name, outside)
+    value = answer.outputs["value"][-1].node["value"]
+    assert isinstance(value, dict)
+    assert reporter._slot("env:TZ", None) == (f"answer:{fact.id}", value["digest"], None)

@@ -10,7 +10,7 @@ import os
 import platform
 import sys
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from testtorrent.questions import Names, named
@@ -25,8 +25,8 @@ ALWAYS_BOUND = (
     "env:LC_CTYPE",
     "env:TZ",
 )
-# The slot of a module without its function bodies; the server contract names none yet.
-MODULE = "python-module"
+# A module without its function bodies is a part of its file like a function, under CPython's name for it.
+MODULE = "python-function:<module>"
 
 type Holding = Callable[[str], Path | None]
 
@@ -66,6 +66,46 @@ class Outside:
                 answers.append(answer)
         return answers
 
+    def bound(self, slot: str) -> tuple[tuple[Fact, ...], Answer]:
+        """The bind question of an outside name, as the server names it, and this machine's answer."""
+        value: dict[str, JSON] = {
+            "outputs": {"value": "value-digest"},
+            "parameters": {"slot": slot},
+            "phase": "setup",
+            "rule": "bind.process",
+            "ruleVersion": "1",
+        }
+        fact = named(self._name, "question", value, [])
+        answer = self._answered.get(fact.id)
+        if answer is None:
+            question = Question(fact.id, "bind.process", "setup", {"slot": slot})
+            answer = self._answered[fact.id] = self._bind(question)
+        return (fact,), answer
+
+    def split(self, path: Path) -> tuple[tuple[Fact, ...], Answer]:
+        """The split question of this file's content, its content input, and the answer."""
+        data = path.read_bytes()
+        content: dict[str, JSON] = {
+            "slot": "content",
+            "type": "file",
+            "presence": "present",
+            "digest": _sha256(data),
+        }
+        held = named(self._name, "input", content, [])
+        value: dict[str, JSON] = {
+            "outputs": {"names": "name-group"},
+            "parameters": {},
+            "phase": "intermediate",
+            "rule": "split.python",
+            "ruleVersion": "1",
+        }
+        edges: list[JSON] = [{"role": "content", "target": held.id}]
+        fact = named(self._name, "question", value, edges)
+        answer = self._answered.get(fact.id)
+        if answer is None:
+            answer = self._answered[fact.id] = self._parts(fact.id, split_python(data))
+        return (held, fact), answer
+
     def _establish(self, question: Question) -> Answer | None:
         match question.rule:
             case "bind.process":
@@ -80,7 +120,7 @@ class Outside:
         message = b"\x00" if value is None else b"\x01" + value
         digest = hmac.new(self._key, message, hashlib.sha256).hexdigest()
         fact = self._answer_fact("value", "value-digest", digest)
-        return Answer(question.id, "pass", Consumption(), {"value": (fact,)})
+        return Answer(question.id, "pass", Consumption(), {"value": (fact,)}, asks=False)
 
     def _split(self, question: Question) -> Answer | None:
         content = question.edges["content"]
@@ -97,6 +137,10 @@ class Outside:
             slots = split_python(data)
         else:
             slots = split_config(data, str(question.parameters["format"]))
+        return self._parts(question.id, slots)
+
+    def _parts(self, question: str, slots: dict[str, str]) -> Answer:
+        """The split answer naming each part and its content."""
         inputs = {
             slot: named(self._name, 
                 "input",
@@ -119,10 +163,11 @@ class Outside:
             "names", "name-group", group.id, [{"role": "value", "target": group.id}]
         )
         return Answer(
-            question.id,
+            question,
             "pass",
             Consumption(),
             {"names": (*inputs.values(), group, answer)},
+            asks=False,
         )
 
     def _answer_fact(
@@ -130,6 +175,14 @@ class Outside:
     ) -> Fact:
         value: dict[str, JSON] = {"output": output, "type": type, "digest": digest}
         return named(self._name, "answer", value, edges or [])
+
+
+def holding_among(files: Iterable[Path], digest: str) -> Path | None:
+    """The file whose content has this digest, reading one at a time."""
+    for path in files:
+        if path.is_file() and _sha256(path.read_bytes()) == digest:
+            return path
+    return None
 
 
 def split_python(content: bytes) -> dict[str, str]:
