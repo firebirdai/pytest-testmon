@@ -100,19 +100,29 @@ class Outside:
         inputs = {
             slot: self._fact(
                 "input",
-                {"slot": slot, "type": slot.partition(":")[0], "presence": "present", "digest": d},
+                {
+                    "slot": slot,
+                    "type": slot.partition(":")[0],
+                    "presence": "present",
+                    "digest": d,
+                },
                 [],
             )
             for slot, d in sorted(slots.items())
         }
         # SHORTCUT: one group; past 128 KiB (about 1,000 names) it needs child groups.
-        edges: list[JSON] = [{"role": slot, "target": fact.id} for slot, fact in inputs.items()]
+        edges: list[JSON] = [
+            {"role": slot, "target": fact.id} for slot, fact in inputs.items()
+        ]
         group = self._fact("group", {"purpose": "names", "count": len(inputs)}, edges)
         answer = self._answer_fact(
             "names", "name-group", group.id, [{"role": "value", "target": group.id}]
         )
         return Answer(
-            question.id, "pass", Consumption(), {"names": (*inputs.values(), group, answer)}
+            question.id,
+            "pass",
+            Consumption(),
+            {"names": (*inputs.values(), group, answer)},
         )
 
     def _answer_fact(
@@ -122,7 +132,9 @@ class Outside:
         return self._fact("answer", value, edges or [])
 
     def _fact(self, kind: str, value: dict[str, JSON], edges: list[JSON]) -> Fact:
-        named = json.loads(self._name(json.dumps({"kind": kind, "value": value, "edges": edges})))
+        named = json.loads(
+            self._name(json.dumps({"kind": kind, "value": value, "edges": edges}))
+        )
         node = named["node"]
         return Fact(named["id"], json.loads(node) if isinstance(node, str) else node)
 
@@ -139,9 +151,15 @@ def split_python(content: bytes) -> dict[str, str]:
                 first = min([node.lineno, *(d.lineno for d in node.decorator_list)]) - 1
                 slot = f"python-function:{prefix}{node.name}"
                 # A name defined twice digests both definitions.
-                source = slots.get(slot, "").encode() + b"".join(lines[first : node.end_lineno])
+                source = slots.get(slot, "").encode() + b"".join(
+                    lines[first : node.end_lineno]
+                )
                 slots[slot] = _sha256(source)
-                bodies.update(range(node.body[0].lineno - 1, node.end_lineno or node.lineno))
+                # A one-line function keeps its line, so adding one changes the module.
+                if node.body[0].lineno > node.lineno:
+                    bodies.update(
+                        range(node.body[0].lineno - 1, node.end_lineno or node.lineno)
+                    )
             elif isinstance(node, ast.ClassDef):
                 walk(node.body, f"{prefix}{node.name}.")
 
@@ -159,7 +177,9 @@ def split_config(content: bytes, format: str) -> dict[str, str]:
         while pending:
             key, value = pending.pop()
             if isinstance(value, dict):
-                pending.extend((f"{key}.{k}" if key else k, v) for k, v in value.items())
+                pending.extend(
+                    (f"{key}.{k}" if key else k, v) for k, v in value.items()
+                )
             else:
                 values[key] = value
     else:

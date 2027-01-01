@@ -27,7 +27,11 @@ class Pick:
         uncovered: dict[str, list[Question]] = {}
         for listed in page.listed:
             question = facts.get(listed.question)
-            if listed.state not in _OPEN or question is None or question.rule not in _RULES:
+            if (
+                listed.state not in _OPEN
+                or question is None
+                or question.rule not in _RULES
+            ):
                 continue
             files = fresh if listed.answer is None else uncovered
             files.setdefault(str(question.parameters["file"]), []).append(question)

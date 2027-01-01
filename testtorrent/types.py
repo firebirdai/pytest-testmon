@@ -154,7 +154,12 @@ class Server(Protocol):
         ...
 
     def complete(
-        self, run: str, version: str, event_cursor: str, final_batch: int, outcome: Outcome
+        self,
+        run: str,
+        version: str,
+        event_cursor: str,
+        final_batch: int,
+        outcome: Outcome,
     ) -> bool:
         """False when the server refuses."""
         ...

@@ -87,7 +87,9 @@ class _Peer:
                     self._found.append(_question(fact.id, fact.node))
 
     def _bind(self, page: Page) -> bool:
-        answers = [a for a in self._tools.outside.answer(page) if a.question not in self._asked]
+        answers = [
+            a for a in self._tools.outside.answer(page) if a.question not in self._asked
+        ]
         if not answers:
             return False
         by_question = {a.question: a for a in answers}
@@ -109,7 +111,9 @@ class _Peer:
             busy |= heard.started & left.keys()
             for question in heard.answered:
                 left.pop(question, None)
-            piece = self._tools.pick.choose(replace(page, listed=tuple(left.values())), facts, busy)
+            piece = self._tools.pick.choose(
+                replace(page, listed=tuple(left.values())), facts, busy
+            )
             if piece is None:
                 return worked
             worked = True
@@ -125,7 +129,9 @@ class _Peer:
             files: dict[str, list[str]] = {}
             for question in found:
                 if question.id not in self._asked:
-                    files.setdefault(str(question.parameters["file"]), []).append(question.id)
+                    files.setdefault(str(question.parameters["file"]), []).append(
+                        question.id
+                    )
             for file, ids in files.items():
                 self._answer(file, still_to_ask(self._tools.pick.announce(ids), {}))
 
@@ -166,13 +172,21 @@ class _Peer:
                 return False
             version = page.version
             outcome = "fail" if failed or page.failed else "pass"
-            if self._server.complete(self._run, version, page.event_cursor, final_batch, outcome):
+            if self._server.complete(
+                self._run, version, page.event_cursor, final_batch, outcome
+            ):
                 return True
 
 
 def _question(id: str, node: object) -> Question:
     match node:
-        case {"value": {"rule": str(rule), "phase": str(phase), "parameters": dict(parameters)}}:
+        case {
+            "value": {
+                "rule": str(rule),
+                "phase": str(phase),
+                "parameters": dict(parameters),
+            }
+        }:
             return Question(id, rule, phase, parameters)
         case _:
             raise ValueError(f"not a question fact: {id}")
