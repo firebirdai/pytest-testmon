@@ -123,7 +123,7 @@ class Monitor:
         def lines(filename: str, module_globals: "dict[str, object] | None" = None) -> list[str]:
             # A source already cached is read with no open.
             if not _by_a_tool():
-                monitor.seen.data.add(os.path.realpath(filename))
+                monitor.seen.data.add(os.path.abspath(filename))
             return monitor._getlines(filename, module_globals)
 
         _ENVIRON.__getitem__, _ENVIRON.__iter__, _ENVIRON.__len__ = ask, names, size
@@ -171,7 +171,8 @@ def _audit(event: str, arguments: tuple[object, ...]) -> None:
         monitor.seen.native = True
     if monitor is not None and event == "open" and isinstance(arguments[0], str | bytes | os.PathLike):
         if _by_a_tool():
-            monitor.seen.tool_opens[os.path.realpath(os.fsdecode(arguments[0]))] += 1
+            # Not `realpath`: a system call for each part of each name, and the trace names what was asked for.
+            monitor.seen.tool_opens[os.path.abspath(os.fsdecode(arguments[0]))] += 1
     if monitor is None or event not in ("os.listdir", "os.scandir"):
         return
     path = arguments[0] if arguments else None

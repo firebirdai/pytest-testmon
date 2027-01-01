@@ -1,76 +1,109 @@
-"""The file trace: strace attached to this process and everything it creates."""
+"""The file trace: the whole prover runs under strace, and each watch reads its own part of the log."""
 
-import ctypes
 import os
+import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
-# `--seccomp-bpf` is left out: strace does not apply it to an attached process.
 _EVENTS = "trace=%file,%process,%network,getdents64"
 _NONE = "no file trace"
-_SET_PTRACER = 0x59616D61
-_ANY = ctypes.c_ulong(-1)
+# Where strace writes, handed across the one re-execution; taken out of the environment at once.
+_HANDED = "TESTTORRENT_TRACE"
+_LINE = re.compile(r"\s*([0-9]+)\s+(.*)")
+_BORN = re.compile(r"(?:(?:clone3?|fork|vfork)\(|<\.\.\. (?:clone3?|fork|vfork) resumed>).*= ([1-9][0-9]*)")
+
+_log: Path | None = None
+
+
+def under_trace() -> None:
+    """Run this same command again under strace; return at once where that is not possible.
+
+    strace filters system calls in the kernel only for a program it starts (`--seccomp-bpf` does nothing
+    for an attached one), and without the filter every system call of every thread stops the program.
+    """
+    global _log
+    handed = os.environ.pop(_HANDED, None)
+    if handed is not None:
+        _log = Path(handed)
+        return
+    strace = shutil.which("strace")
+    if not sys.platform.startswith("linux") or strace is None:
+        return
+    command = [strace, "-f", "--seccomp-bpf", "-y", "-e", _EVENTS]
+    if subprocess.run([*command, "-o", os.devnull, "true"], capture_output=True).returncode:
+        return
+    log = Path(tempfile.mkdtemp(prefix="testtorrent-")) / "trace"
+    sys.stdout.flush()
+    # `-D`: strace stands aside, so the swarm's child is still this program.
+    os.execve(strace, [*command, "-D", "-o", str(log), *sys.orig_argv], {**os.environ, _HANDED: str(log)})
+
+
+def own() -> list[str]:
+    """The log's directory: read by the watch itself, and no input of anything."""
+    return [] if _log is None else [str(_log.parent)]
+
+
+def forget() -> None:
+    """Remove the log when the prover leaves."""
+    if _log is not None:
+        shutil.rmtree(_log.parent, ignore_errors=True)
 
 
 @dataclass
 class Tracer:
-    """One running strace and its output directory: constant."""
+    """Where one watch began in the log, and its own directory: constant."""
 
-    process: subprocess.Popen[bytes]
+    log: Path
+    offset: int
     directory: Path
 
     @staticmethod
     def attach() -> "Tracer | str":
-        """A tracer on this process, or why there is none."""
-        strace = shutil.which("strace")
-        if not sys.platform.startswith("linux") or strace is None:
+        """A view of what this process does from now on, or why there is none."""
+        if _log is None or not _traced():
             return _NONE
-        libc = ctypes.CDLL(None)
-        libc.prctl(_SET_PTRACER, _ANY, 0, 0, 0)
-        directory = Path(tempfile.mkdtemp(prefix="testtorrent-"))
-        command = [strace, "-f", "-y", "-e", _EVENTS, "-o", str(directory / "trace")]
-        with tempfile.TemporaryFile() as errors:
-            process = subprocess.Popen(
-                [*command, "-p", str(os.getpid())], stderr=errors
-            )
-            deadline = time.monotonic() + 10
-            # pread, sleep and wait are not file calls, so waiting leaves nothing consumed.
-            while b"attached" not in os.pread(errors.fileno(), 4096, 0):
-                if process.poll() is not None or time.monotonic() > deadline:
-                    process.kill()
-                    process.wait()
-                    shutil.rmtree(directory, ignore_errors=True)
-                    return _NONE
-                time.sleep(0.002)
-        libc.prctl(_SET_PTRACER, ctypes.c_ulong(0), 0, 0, 0)
-        return Tracer(process, directory)
+        return Tracer(_log, _log.stat().st_size, Path(tempfile.mkdtemp(prefix="testtorrent-")))
 
     def detach(self) -> Path | None:
-        """Stop tracing; the trace file is complete on return, or None when strace had already left."""
-        if self.process.poll() is not None:
+        """The lines of this process and all it started since; None when strace had already left."""
+        if not _traced():
             return None
-        self.process.send_signal(signal.SIGINT)
-        self.process.wait(timeout=30)
-        return self.directory / "trace"
+        with self.log.open("rb") as log:
+            log.seek(self.offset)
+            # strace writes a call's line before it lets the caller go on.
+            text = log.read().decode(errors="replace")
+        lines = [(found[1], found[2], line) for line in text.split("\n") if (found := _LINE.match(line))]
+        born: dict[str, list[str]] = {}
+        for pid, call, _ in lines:
+            child = _BORN.match(call)
+            if child:
+                born.setdefault(pid, []).append(child[1])
+        ours, more = set(), [str(os.getpid())]
+        while more:
+            pid = more.pop()
+            if pid not in ours:
+                ours.add(pid)
+                more += born.get(pid, [])
+        own = self.directory / "trace"
+        own.write_text("".join(f"{line}\n" for pid, _, line in lines if pid in ours), errors="replace")
+        return own
 
     def discard(self) -> None:
         shutil.rmtree(self.directory, ignore_errors=True)
 
 
+def _traced() -> bool:
+    status = Path("/proc/self/status").read_text()
+    return "TracerPid:\t0\n" not in status
+
+
 def unavailable() -> str | None:
-    """Attach once to learn whether a file trace is possible."""
-    tracer = Tracer.attach()
-    if isinstance(tracer, str):
-        return tracer
-    tracer.detach()
-    tracer.discard()
-    return None
+    """Why there is no file trace, or None."""
+    return None if _log is not None and _traced() else _NONE
 
 
 def alive() -> frozenset[str]:

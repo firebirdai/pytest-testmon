@@ -9,6 +9,7 @@ Import this only under the watch: it imports pytest and coverage.
 
 import sys
 from collections.abc import Collection
+from functools import lru_cache
 from pathlib import Path
 
 from testmon.process_code import Module, create_fingerprint, read_source_sha
@@ -18,6 +19,8 @@ from testmon.testmon_core import TestmonCollector
 _SHARED = "<shared>"
 
 
+# Each file is parsed once for a run, however many tests executed it: the process lives for one run.
+@lru_cache(maxsize=None)
 def _module(path: Path) -> Module | None:
     """The file as testmon parses it; None when it gives no block, whatever is wrong with it."""
     if path.suffix != ".py":

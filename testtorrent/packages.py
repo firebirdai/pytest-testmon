@@ -20,8 +20,10 @@ def _owners() -> dict[str, str]:
     owners: dict[str, str] = {}
     for distribution in importlib.metadata.distributions():
         name = distribution.metadata["Name"]
+        # Resolved once for the distribution: a system call for every part of every file costs a second.
+        top = os.path.realpath(str(distribution.locate_file("")))
         for file in distribution.files or ():
-            path = Path(os.path.realpath(str(distribution.locate_file(file))))
+            path = Path(os.path.normpath(os.path.join(top, str(file))))
             owners[str(path)] = name
             # A directory of the package is its own too.
             for parent in path.parents[: max(len(file.parts) - 1, 0)]:

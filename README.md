@@ -20,7 +20,8 @@ python -m testtorrent.prover [PYTEST OPTION ...]
 - A skipped test is `skipped`: it ran its skip decision, so it is an answer like any other.
 - A test that did not run is `not_run`, never `pass`.
 
-Sharing needs Linux with `strace`.
+Sharing needs Linux with `strace`. The prover runs itself again under `strace -D -f --seccomp-bpf`, so the kernel
+stops it only for the traced calls.
 
 ## Tests
 

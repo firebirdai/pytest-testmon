@@ -110,11 +110,14 @@ class Prover:
         measured = set(shared).union(*(set(files) for files in lines.values()))
         used: dict[str, list[dict[str, str]]] = {}
         whole: set[str] = set()
+        # Most files a test names were run only at import: one fingerprint each, whatever the tests.
+        at_import = {path: executed(self._root / path, lines_of) for path, lines_of in shared.items()}
         for test in tests:
             files = lines.get(test, {})
             used[test] = []
             for path in sorted({*files, *shared}):
-                sums = executed(self._root / path, {*files.get(path, ()), *shared.get(path, ())})
+                own = files.get(path)
+                sums = executed(self._root / path, {*own, *shared.get(path, ())}) if own else at_import[path]
                 if sums is None:
                     whole.add(path)
                 else:
@@ -244,6 +247,7 @@ def _reply(prover: Prover, root: Path, kind: str, request: Mapping[str, Any]) ->
 
 
 def main() -> None:
+    trace.under_trace()
     # The protocol keeps the real stdin and stdout; pytest and tests get neither.
     requests = os.fdopen(os.dup(0), "rb")
     out = os.fdopen(os.dup(1), "wb")
@@ -251,7 +255,10 @@ def main() -> None:
     os.dup2(null, 0)
     os.close(null)
     os.dup2(2, 1)
-    serve(requests, out, sys.argv[1:])
+    try:
+        serve(requests, out, sys.argv[1:])
+    finally:
+        trace.forget()
 
 
 if __name__ == "__main__":

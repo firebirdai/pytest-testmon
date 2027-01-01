@@ -15,6 +15,7 @@ from testtorrent.binds import ALWAYS_BOUND, ENVIRONMENT
 from testtorrent.monitor import Monitor, Seen
 from testtorrent.packages import package_slots, site_directories
 from testtorrent.trace import Tracer, alive
+from testtorrent.trace import own as trace_directory
 from testtorrent.types import Consumption
 
 _LIBRARY = re.compile(r"\.so(\.[0-9]+)*$")
@@ -169,7 +170,7 @@ def _ignored() -> tuple[str, ...]:
     own = f"/proc/{os.getpid()}/stat"
     # An editable install of this client puts its own directory on the import path.
     client = str(Path(__file__).resolve().parents[1])
-    return tuple(sorted({*interpreter, *bound, own, client}))
+    return tuple(sorted({*interpreter, *bound, own, client, *trace_directory()}))
 
 
 def _system() -> tuple[str, ...]:

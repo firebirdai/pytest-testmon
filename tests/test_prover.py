@@ -10,6 +10,7 @@ import sys
 import sysconfig
 import tempfile
 import textwrap
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -511,3 +512,33 @@ def test_the_processor_count_a_library_reads_is_consumed(root: Path, start: Call
     answer = _answer(root, start(), "open('/sys/devices/system/cpu/possible').read()")
     assert _covered(answer, "package", "system:/sys/devices/system/cpu/possible"), answer
     assert not answer.get("not_shared"), answer
+
+
+def test_one_files_run_costs_at_most_twice_plain_pytest(root: Path, start: Callable[..., Send]) -> None:
+    (root / "heavy").mkdir()
+    (root / "heavy/__init__.py").write_text("")
+    body = "".join(f"def f{n}(x):\n    return x + {n}\n\n\n" for n in range(40))
+    for module in range(200):
+        (root / f"heavy/m{module}.py").write_text(body)
+    (root / "test_heavy.py").write_text(
+        "import os\nimport time\n\nimport pytest\n" + "".join(f"import heavy.m{module}\n" for module in range(200))
+        # Waiting, and system calls that name no file, as thread pools make them.
+        + "\n@pytest.mark.parametrize('n', range(25))\ndef test_n(n):\n    time.sleep(0.04)\n"
+        + "    back, there = os.pipe()\n    for _ in range(2000):\n        os.write(there, b'.')\n        os.read(back, 1)\n"
+    )
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:pytest-testmon", "test_heavy.py"]
+
+    def plain() -> float:
+        started = time.monotonic()
+        subprocess.run(command, cwd=root, check=True, capture_output=True)
+        return time.monotonic() - started
+
+    send = start()
+    tests = send("collect", file="test_heavy.py")["tests"]
+    plain()  # warm the page cache for both sides
+    alone = plain()
+    started = time.monotonic()
+    reply = send("ask_piece", piece="test_heavy.py", asks=[{"id": t, "test": t} for t in tests])
+    watched = time.monotonic() - started
+    assert {a["outcome"] for a in reply["answers"]} == {"pass"} and not reply["answers"][0].get("not_shared")
+    assert watched <= 2 * alone, f"{watched:.2f}s against {alone:.2f}s of plain pytest"
