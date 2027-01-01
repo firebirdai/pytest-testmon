@@ -105,8 +105,7 @@ def _blocks(answer: dict[str, Any], path: str) -> set[str]:
 
 
 def test_goals_are_the_test_files(start: Callable[..., Send]) -> None:
-    goals = start()("goals")["questions"]
-    assert [q["ref"] for q in goals] == ["test_other.py", "test_sum.py"]
+    assert start()("goals")["files"] == ["test_other.py", "test_sum.py"]
 
 
 def test_each_test_of_a_piece_has_its_own_outcome(start: Callable[..., Send]) -> None:

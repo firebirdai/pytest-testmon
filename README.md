@@ -12,7 +12,7 @@ python -m testtorrent.prover [PYTEST OPTION ...]
 - A piece (one test file and the tests asked of it) runs once, in a forked process under `strace`. Each
   test's answer names the Python blocks it executed, found by stock testmon (`testtorrent/blocks.py`), and
   the other files and named values the run consumed.
-- The messages are in `PROTOCOL-ADDITIONS.md`.
+- The messages are the swarm's `docs/prover-protocol.md`.
 - What could not be observed is not shared: a subprocess, a network, a live thread, a file outside the
   root, the whole environment listed, or any pytest option on the prover's command line.
 - A test that did not run is `not_run`, never `pass`.

@@ -38,9 +38,8 @@ class Prover:
         return {"type": "ready", "protocol": 1, "sharing": sharing, "omit": _OMIT}
 
     def goals(self) -> Reply:
-        """A question for each file pytest's own rules take tests from; nothing is imported."""
-        questions = [_question(f) for f in test_files(self._root)]
-        return {"type": "goals", "questions": questions}
+        """The files pytest's own rules take tests from; nothing is imported."""
+        return {"type": "goals", "files": test_files(self._root)}
 
     def ask_piece(self, piece: str, asks: list[Mapping[str, str]]) -> Reply:
         """The asked tests of one file, in one run."""
@@ -193,18 +192,6 @@ def _entries(path: str, checksums: list[int]) -> list[dict[str, str]]:
     return [{"kind": "block", "name": f"{path}#{c}"} for c in sorted(set(checksums))]
 
 
-def _question(file: str) -> Reply:
-    return {
-        "ref": file,
-        "piece": file,
-        "rule": "pytest.file",
-        "ruleVersion": "1",
-        "phase": "body",
-        "parameters": {"file": file},
-        "outputs": {},
-    }
-
-
 def serve(requests: BinaryIO, out: BinaryIO, options: list[str]) -> None:
     prover: Prover | None = None
     root = Path()
@@ -231,8 +218,6 @@ def serve(requests: BinaryIO, out: BinaryIO, options: list[str]) -> None:
             held = binds.value(request["slot"])
             encoded = None if held is None else base64.b64encode(held).decode()
             reply = {"type": "bound", "id": request["id"], "value": encoded}
-        elif kind == "piece_done":
-            reply = {"type": "done"}
         else:
             raise ValueError(f"unknown request: {kind}")
         out.write(json.dumps(reply).encode() + b"\n")
