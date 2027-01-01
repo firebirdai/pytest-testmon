@@ -1,0 +1,65 @@
+# The real server, built from TESTTORRENT_SERVER_SRC (a testmon-server directory), and the tests beside it.
+# Follows the server's docs/docker.md and docs/api-keys.md.
+x-server: &server
+  image: testtorrent-server:under-test
+  build:
+    context: ${TESTTORRENT_SERVER_SRC:?set to a testmon-server directory}
+    dockerfile: Dockerfile.native
+  environment:
+    PROOF_DB_URL: http://fluree:8090
+    PUBLIC_URL: http://server:8765
+  volumes:
+    - server-data:/data
+
+services:
+  fluree:
+    image: fluree/server:5.0.3@sha256:87bdab2abfffabecba9f154d1beb3552f59e836af18209f4305a784e4c27befd
+    volumes:
+      - fluree-data:/var/lib/fluree
+
+  migrate:
+    <<: *server
+    command: ["migrate"]
+    restart: on-failure
+    depends_on: [fluree]
+
+  server:
+    <<: *server
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  key:
+    <<: *server
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - test -f /data/state/ci.key || testmon keys create --project default --name tests --output /data/state/ci.key
+    restart: on-failure
+    depends_on: [server]
+
+  tests:
+    image: python:3.12-bookworm
+    cap_add: [SYS_PTRACE]
+    working_dir: /work
+    volumes:
+      - ..:/work/3-code
+      - ${TESTTORRENT_SERVER_SRC}:/work/server:ro
+      - server-data:/data:ro
+    environment:
+      TESTTORRENT_URL: http://server:8765
+      TESTTORRENT_DOCUMENT: /work/server/browser/openapi/openapi.json
+    command:
+      - /bin/sh
+      - -c
+      - >-
+        apt-get update -qq && apt-get install -qq -y strace jq git > /dev/null &&
+        pip install -q pytest openapi-python-client==0.29.0 ./3-code &&
+        until python -c "import urllib.request; urllib.request.urlopen('http://server:8765/readyz')"; do sleep 1; done &&
+        TESTTORRENT_API_KEY="$$(cat /data/state/ci.key)" pytest -p no:cacheprovider -p no:testtorrent $${TESTS:-3-code/tests}
+    depends_on:
+      key:
+        condition: service_completed_successfully
+
+volumes:
+  fluree-data:
+  server-data:
