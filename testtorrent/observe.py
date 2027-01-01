@@ -103,7 +103,8 @@ class _Watch:
                 if os.stat(self.root / slot[5:]).st_ctime_ns >= self.started:
                     return True
         for name, path in system.items():
-            if name.startswith("system:") and os.path.isfile(path) and os.stat(path).st_ctime_ns >= self.started:
+            # The kernel stamps its own files when first looked at, so their times say nothing.
+            if name.startswith("system:") and not path.startswith("/sys/") and os.path.isfile(path) and os.stat(path).st_ctime_ns >= self.started:
                 return True
         return False
 
@@ -173,7 +174,8 @@ def _ignored() -> tuple[str, ...]:
 
 def _system() -> tuple[str, ...]:
     """Where a file outside the root is read and named with what this machine has there."""
-    system = ["/usr", "/lib", "/lib64", "/etc/locale.alias"]
+    # How many processors there are, which numeric libraries read at import.
+    system = ["/usr", "/lib", "/lib64", "/etc/locale.alias", "/sys/devices/system/cpu"]
     # Line editing, which pytest loads before it collects.
     terminal = ["/etc/inputrc", "/etc/terminfo"]
     terminal += [os.path.expanduser(f"~/{name}") for name in (".inputrc", ".terminfo")]

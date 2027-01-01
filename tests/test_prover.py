@@ -505,3 +505,9 @@ def test_a_process_cloned_out_of_the_trace_is_not_shared(root: Path, start: Call
     number = {"x86_64": 56, "aarch64": 220}[platform.machine()]
     body = f"import ctypes\nif ctypes.CDLL(None).syscall({number}, 0x00800000 | 17, 0, 0, 0, 0) == 0:\n    os._exit(0)"
     assert _answer(root, start(), body).get("not_shared") == "a process the trace did not follow"
+
+
+def test_the_processor_count_a_library_reads_is_consumed(root: Path, start: Callable[..., Send]) -> None:
+    answer = _answer(root, start(), "open('/sys/devices/system/cpu/possible').read()")
+    assert _covered(answer, "package", "system:/sys/devices/system/cpu/possible"), answer
+    assert not answer.get("not_shared"), answer
