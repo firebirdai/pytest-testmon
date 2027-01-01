@@ -112,6 +112,17 @@ class Prover:
         status = self._pytest(file, run, *extra)
         lines, shared = tracking.finish()
         measured = set(shared).union(*(set(files) for files in lines.values()))
+        # Whether the run is shared is decided first: a file is cut only for an answer that is.
+        consumption = watching.close()
+        refusal = self._refusal or consumption.not_shared
+        if not refusal and (tracking.lost or file not in measured):
+            refusal = "coverage did not measure the whole run"
+        if not refusal and status not in (0, 1, 5):
+            refusal = f"pytest exited {status}"
+        if not refusal and run.failures:
+            refusal = "the file did not collect"
+        if refusal:
+            return _Ran(run, status, " ".join(refusal.split()), {})
         used: dict[str, list[dict[str, str]]] = {}
         whole: set[str] = set()
         # Most files a test names were run only at import: one fingerprint each, whatever the tests.
@@ -126,21 +137,12 @@ class Prover:
                     whole.add(path)
                 else:
                     used[test] += _entries(path, sums)
-        consumption = watching.close()
-        refusal = self._refusal or consumption.not_shared
-        if not refusal and (tracking.lost or file not in measured):
-            refusal = "coverage did not measure the whole run"
-        if not refusal and status not in (0, 1, 5):
-            refusal = f"pytest exited {status}"
-        if not refusal and run.failures:
-            refusal = "the file did not collect"
         # A Python file testmon gives blocks for is held by those, unless something also read it as data.
         traced = [
             e for e in consumption.consumed
             if not (e["kind"] == "read" and e["path"] in measured - whole - consumption.data)
         ]
-        consumed = {test: traced + entries for test, entries in used.items()}
-        return _Ran(run, status, " ".join(refusal.split()) if refusal else None, consumed)
+        return _Ran(run, status, None, {test: traced + entries for test, entries in used.items()})
 
     def _watched(self, file: str) -> Reply:
         """The tests of a file with what collecting them consumed."""

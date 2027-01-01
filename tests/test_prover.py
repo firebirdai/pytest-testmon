@@ -579,3 +579,25 @@ def test_a_new_file_that_would_shadow_an_import_changes_a_consumed_name(
     (root / "conftest.py").write_text(f"import sys\nsys.path.insert(0, '{directory}')\n")
     answer = _answer(root, start(), "import app")
     assert _covered(answer, "listing", directory), answer["consumed"]
+
+
+def test_a_run_that_is_not_shared_parses_no_file(root: Path, start: Callable[..., Send]) -> None:
+    (root / "big").mkdir()
+    body = "".join(f"def f{n}(x):\n    return [x + {n} for _ in (x, x) if x or not x]\n\n\n" for n in range(300))
+    for module in range(100):
+        (root / f"big/m{module}.py").write_text(body)
+    (root / "test_big.py").write_text(
+        "import subprocess\nimport time\n" + "".join(f"import big.m{module}\n" for module in range(100))
+        + "\ndef test_child():\n    time.sleep(1)\n    subprocess.run(['true'])\n"
+    )
+    send = start()
+    (test,) = send("collect", file="test_big.py")["tests"]
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:pytest-testmon", "test_big.py"]
+    started = time.monotonic()
+    subprocess.run(command, cwd=root, check=True, capture_output=True)
+    alone = time.monotonic() - started
+    started = time.monotonic()
+    reply = send("ask_piece", piece="test_big.py", asks=[{"id": test, "test": test}])
+    watched = time.monotonic() - started
+    assert reply["answers"][0]["not_shared"]
+    assert watched <= 2 * alone, f"{watched:.2f}s against {alone:.2f}s of plain pytest"
