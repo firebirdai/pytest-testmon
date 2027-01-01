@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from testtorrent.ensure import accepted, ensure, exchange
-from testtorrent.types import JSON, Answer, Counts, Fact, Outcome, Started
+from testtorrent.questions import named
+from testtorrent.types import JSON, Answer, Counts, Fact, Outcome, Server, Started
 from testtorrent.wire import AuthenticatedClient
 from testtorrent.wire.api.collaboration import contribute_observations
 from testtorrent.wire.models import ObservationBatch, ObservationBatchItemsItem
@@ -140,13 +141,9 @@ class Reporter:
     def _fact(
         self, kind: str, value: Mapping[str, JSON], edges: Mapping[str, str], facts: list[Fact]
     ) -> str:
-        sorted_edges = [{"role": role, "target": edges[role]} for role in sorted(edges)]
-        named = json.loads(
-            self._name(json.dumps({"kind": kind, "value": value, "edges": sorted_edges}))
-        )
-        node = named["node"]
-        facts.append(Fact(named["id"], json.loads(node) if isinstance(node, str) else node))
-        return named["id"]
+        listed: list[JSON] = [{"role": role, "target": edges[role]} for role in sorted(edges)]
+        facts.append(named(self._name, kind, value, listed))
+        return facts[-1].id
 
     def _inputs(self, answer: Answer, facts: list[Fact]) -> dict[str, str]:
         leaves: list[str] = []
@@ -171,6 +168,54 @@ class Reporter:
             edges = _numbered([self._group(purpose, _numbered(p), facts) for p in parts])
         value: dict[str, JSON] = {"purpose": purpose, "count": len(edges)}
         return self._fact("group", value, edges, facts)
+
+
+def standing(server: Server, run: str) -> tuple[int, int, list[tuple[str, str]]]:
+    """Questions found, questions to ask, and each found failure's test and report text."""
+    first = server.read(run, None, 1)
+    failures: list[tuple[str, str]] = []
+    cursor: str | None = None
+    while first.failed:
+        page = server.read(run, cursor, 1000)
+        failed = {x.question: x.answer for x in page.listed if x.state == "failed"}
+        failures += _reports(server, run, failed)
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    return first.found, first.to_ask, failures
+
+
+def _reports(server: Server, run: str, failed: Mapping[str, str | None]) -> list[tuple[str, str]]:
+    if not failed:
+        return []
+    questions = server.want(run, list(failed))
+    answers = server.fetch(run, [a for a in failed.values() if a])
+    texts = {
+        id: str(edge["target"])
+        for id, fact in answers.items()
+        for edge in _edges(fact)
+        if edge["role"] == "report"
+    }
+    reports = server.fetch(run, list(texts.values()))
+    found: list[tuple[str, str]] = []
+    for id, answer in failed.items():
+        question = questions.get(id)
+        parameters = question.parameters if question else {}
+        name = str(parameters.get("test") or parameters.get("file") or id)
+        text = ""
+        match reports.get(texts.get(answer or "", "")):
+            case Fact(node={"value": {"text": str(report)}}):
+                text = report
+        found.append((name, text))
+    return found
+
+
+def _edges(fact: Fact) -> list[Mapping[str, JSON]]:
+    match fact.node:
+        case {"edges": list(edges)}:
+            return [edge for edge in edges if isinstance(edge, dict)]
+        case _:
+            return []
 
 
 def _numbered(ids: Sequence[str]) -> dict[str, str]:

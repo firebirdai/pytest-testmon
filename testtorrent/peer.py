@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from testtorrent.pick import still_to_ask
+from testtorrent.questions import question_of
 from testtorrent.types import (
     Answer,
     Answering,
@@ -84,7 +85,7 @@ class _Peer:
         for facts in answer.outputs.values():
             for fact in facts:
                 if fact.node.get("kind") == "question":
-                    self._found.append(_question(fact.id, fact.node))
+                    self._found.append(question_of(fact.id, fact.node))
 
     def _bind(self, page: Page) -> bool:
         answers = [
@@ -178,16 +179,3 @@ class _Peer:
             ):
                 return True
 
-
-def _question(id: str, node: object) -> Question:
-    match node:
-        case {
-            "value": {
-                "rule": str(rule),
-                "phase": str(phase),
-                "parameters": dict(parameters),
-            }
-        }:
-            return Question(id, rule, phase, parameters)
-        case _:
-            raise ValueError(f"not a question fact: {id}")

@@ -14,11 +14,11 @@ from testtorrent.parent import Left, Standing, Trouble
 from testtorrent.peer import Parts, Tools, run_peer
 from testtorrent.pick import Pick
 from testtorrent.questions import Names
-from testtorrent.report import Reporter
-from testtorrent.runs import Runs
+from testtorrent.report import Reporter, standing
 from testtorrent.settings import Settings
 from testtorrent.sides import PytestSide
 from testtorrent.types import Consumption, Opened
+from testtorrent.wire.run import Runs
 
 
 class Side(PytestSide, Protocol):
@@ -73,8 +73,8 @@ class Swarm:
         # A client of its own each time, so that no connection is open when a peer is forked.
         with connect(self._settings.url, self._settings.api_key) as client:
             runs = Runs(client, self._environment, self._keep)
-            found, to_ask = runs.counted(opened.run)
-            return Standing(found, to_ask, tuple(runs.failures(opened.run)))
+            found, to_ask, failures = standing(runs, opened.run)
+            return Standing(found, to_ask, tuple(failures))
 
     def release(self, run: str) -> None:
         with connect(self._settings.url, self._settings.api_key) as client:

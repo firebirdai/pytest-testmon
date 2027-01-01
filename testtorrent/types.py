@@ -48,6 +48,8 @@ class Page:
     event_cursor: str
     next_cursor: str | None = None
     failed: int = 0
+    found: int = 0
+    to_ask: int = 0
 
 
 @dataclass(frozen=True)

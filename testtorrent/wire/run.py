@@ -6,7 +6,8 @@ from uuid import UUID
 import httpx
 
 from testtorrent.ensure import Refused, accepted, exchange, open_as
-from testtorrent.types import JSON, Fact, Listed, Opened, Outcome, Page, Question, Started
+from testtorrent.questions import question_of
+from testtorrent.types import Fact, Listed, Opened, Outcome, Page, Question, Started
 from testtorrent.wire import AuthenticatedClient
 from testtorrent.wire.api.collaboration import cancel_run, complete_run, read_plan, start_attempts
 from testtorrent.wire.models import (
@@ -54,16 +55,19 @@ class Runs:
             for change in snapshot.changes.data
             if isinstance(change, PlanChangeType0)
         )
+        summary = snapshot.summary
         return Page(
             listed,
             snapshot.version,
             snapshot.event_cursor,
             snapshot.changes.meta.next_cursor,
-            snapshot.summary.failed,
+            summary.failed,
+            summary.satisfied + summary.failed,
+            summary.discover + summary.blocked + summary.runnable,
         )
 
     def want(self, run: str, ids: Sequence[str]) -> Mapping[str, Question]:
-        return {i: _question(i, fact.node) for i, fact in self.fetch(run, ids).items()}
+        return {i: question_of(i, fact.node) for i, fact in self.fetch(run, ids).items()}
 
     def fetch(self, run: str, ids: Sequence[str]) -> Mapping[str, Fact]:
         """At most 1,000 ids, as one exchange."""
@@ -117,16 +121,3 @@ class Runs:
         if reply.status_code != 204:
             raise Refused("release", reply.status_code, reply.content.decode(errors="replace"))
 
-
-def _question(id: str, node: Mapping[str, JSON]) -> Question:
-    match node:
-        case {
-            "value": {"rule": str(rule), "phase": str(phase), "parameters": dict(parameters)},
-            "edges": list(edges),
-        }:
-            targets = {
-                str(edge["role"]): str(edge["target"]) for edge in edges if isinstance(edge, dict)
-            }
-            return Question(id, rule, phase, parameters, targets)
-        case _:
-            raise ValueError(f"not a question fact: {id}")

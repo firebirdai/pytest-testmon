@@ -13,6 +13,7 @@ import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
+from testtorrent.questions import Names, named
 from testtorrent.types import JSON, Answer, Consumption, Fact, Page, Question, Server
 
 # Names every answer consumes, so the plan asks each run to bind them.
@@ -27,7 +28,6 @@ ALWAYS_BOUND = (
 # The slot of a module without its function bodies; the server contract names none yet.
 MODULE = "python-module"
 
-type Namer = Callable[[str], str]
 type Holding = Callable[[str], Path | None]
 
 
@@ -40,7 +40,7 @@ class Outside:
         run: str,
         directory: Path,
         digest_key: str,
-        name: Namer,
+        name: Names,
         holding: Holding = lambda digest: None,
     ) -> None:
         self._server = server
@@ -98,7 +98,7 @@ class Outside:
         else:
             slots = split_config(data, str(question.parameters["format"]))
         inputs = {
-            slot: self._fact(
+            slot: named(self._name, 
                 "input",
                 {
                     "slot": slot,
@@ -114,7 +114,7 @@ class Outside:
         edges: list[JSON] = [
             {"role": slot, "target": fact.id} for slot, fact in inputs.items()
         ]
-        group = self._fact("group", {"purpose": "names", "count": len(inputs)}, edges)
+        group = named(self._name, "group", {"purpose": "names", "count": len(inputs)}, edges)
         answer = self._answer_fact(
             "names", "name-group", group.id, [{"role": "value", "target": group.id}]
         )
@@ -129,14 +129,7 @@ class Outside:
         self, output: str, type: str, digest: str, edges: list[JSON] | None = None
     ) -> Fact:
         value: dict[str, JSON] = {"output": output, "type": type, "digest": digest}
-        return self._fact("answer", value, edges or [])
-
-    def _fact(self, kind: str, value: dict[str, JSON], edges: list[JSON]) -> Fact:
-        named = json.loads(
-            self._name(json.dumps({"kind": kind, "value": value, "edges": edges}))
-        )
-        node = named["node"]
-        return Fact(named["id"], json.loads(node) if isinstance(node, str) else node)
+        return named(self._name, "answer", value, edges or [])
 
 
 def split_python(content: bytes) -> dict[str, str]:
