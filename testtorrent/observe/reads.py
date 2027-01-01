@@ -146,7 +146,7 @@ def install(directory: Path) -> Scope:
     if _SEEN.root:
         return outside()
     _SEEN.root = os.path.join(os.path.abspath(directory), "")
-    memo.replace_functools()
+    memo.watch_functools()
     # What was loaded before this could not be watched: every question consumes those files whole.
     for module in tuple(sys.modules.values()):
         source = getattr(module, "__file__", None)
@@ -560,6 +560,7 @@ def _watch_code() -> None:
 
         threading.setprofile(profile)
         sys.setprofile(profile)
+        atexit.register(sys.setprofile, None)
 
 
 def record_collected(path: str, observed: Sequence[Scope], into: Scope, names: Names) -> Sequence[Answered]:

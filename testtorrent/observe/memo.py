@@ -1,13 +1,13 @@
-"""The functools replacements that keep what a memoised value consumed.
+"""What keeps what a memoised value consumed.
 
 From graph.md, "Limits of observation":
 
-> **A value memoised in the process** is used later without its code running. The plugin replaces `functools.lru_cache`, `functools.cache` and `functools.cached_property` before the project is imported; the replacement keeps, beside each value, what computing it consumed. Computing it is not a question of its own: every question that is given the value, the first one included, consumes what computing it consumed.
+> **A value memoised in the process** is used later without its code running. Observation never replaces a class that code outside the plugin can see, because libraries such as pydantic tell classes apart by identity. `functools.cached_property` therefore stays the [standard class](https://docs.python.org/3/library/functools.html#functools.cached_property): the plugin watches its `__get__` and gives it `__set__` and `__delete__`, so that every access comes through `__get__` ([descriptors](https://docs.python.org/3/howto/descriptor.html)). The functions `functools.lru_cache` and `functools.cache` are replaced before the project is imported. Beside each value is kept what computing it consumed. Computing it is not a question of its own: every question that is given the value, the first one included, consumes what computing it consumed.
 """
 
 import functools
 from collections.abc import Callable
-from typing import Generic, ParamSpec, TypeVar
+from typing import ParamSpec, TypeVar
 
 from testtorrent.observe.scope import Scope, pop, push, sink
 
@@ -15,14 +15,16 @@ Arguments = ParamSpec("Arguments")
 Result = TypeVar("Result")
 
 _LRU_CACHE = functools.lru_cache
-_CACHED_PROPERTY = functools.cached_property
+_GET = functools.cached_property.__get__
 
 
-def replace_functools() -> None:
-    """Put the three replacements into functools."""
+def watch_functools() -> None:
+    """Watch the standard cached_property and put the two caching functions into functools."""
     functools.lru_cache = lru_cache
     functools.cache = cache
-    functools.cached_property = cached_property
+    functools.cached_property.__get__ = _watched_get
+    functools.cached_property.__set__ = _watched_set
+    functools.cached_property.__delete__ = _watched_delete
 
 
 def _computed(function: Callable[[], Result]) -> tuple[Result, Scope]:
@@ -83,28 +85,30 @@ def cache(function: Callable[Arguments, Result]) -> Callable[Arguments, Result]:
     return _memoised(function, None, False)
 
 
-class cached_property(_CACHED_PROPERTY, Generic[Result]):
-    """Memoise like functools.cached_property and consume again on every access."""
+def _watched_get(self: functools.cached_property, instance: object, owner: type | None = None) -> object:
+    """Give the value and consume what computing it consumed."""
+    if instance is None:
+        return self
+    held = getattr(instance, "__dict__", None)
+    if held is None or self.attrname is None:
+        return _GET(self, instance, owner)
+    records = f"_testtorrent_{self.attrname}"
+    if self.attrname not in held:
+        value, record = _computed(lambda: _GET(self, instance, owner))
+        held[records] = record
+    if records in held:
+        sink().merge(held[records])
+    return held[self.attrname]
 
-    def __get__(self, instance: object, owner: type | None = None) -> Result:
-        """Give the value and consume what computing it consumed."""
-        if instance is None:
-            return self
-        held = instance.__dict__
-        records = f"_testtorrent_{self.attrname}"
-        if self.attrname not in held:
-            held[self.attrname], held[records] = _computed(lambda: self.func(instance))
-        if records in held:
-            sink().merge(held[records])
-        return held[self.attrname]
 
-    # Defining these makes this a data descriptor, so that every access comes through __get__.
-    def __set__(self, instance: object, value: Result) -> None:
-        """Set the value, which nothing computed."""
-        instance.__dict__[self.attrname] = value
-        instance.__dict__.pop(f"_testtorrent_{self.attrname}", None)
+# Having these makes it a data descriptor, so that every access comes through __get__.
+def _watched_set(self: functools.cached_property, instance: object, value: object) -> None:
+    """Set the value, which nothing computed."""
+    instance.__dict__[self.attrname] = value
+    instance.__dict__.pop(f"_testtorrent_{self.attrname}", None)
 
-    def __delete__(self, instance: object) -> None:
-        """Forget the value."""
-        del instance.__dict__[self.attrname]
-        instance.__dict__.pop(f"_testtorrent_{self.attrname}", None)
+
+def _watched_delete(self: functools.cached_property, instance: object) -> None:
+    """Forget the value."""
+    del instance.__dict__[self.attrname]
+    instance.__dict__.pop(f"_testtorrent_{self.attrname}", None)
