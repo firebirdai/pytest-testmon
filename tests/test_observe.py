@@ -1,0 +1,417 @@
+"""Tests of observe, each named by a sentence of the model or the README."""
+
+import builtins
+import os
+import pickle
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from testtorrent.observe import Observer
+from testtorrent.outside import ALWAYS_BOUND
+from testtorrent.packages import site_directories
+from testtorrent.types import Consumption
+
+type Watched = Callable[..., Consumption]
+
+_NOTHING = Consumption()
+
+_MODULE = "def ran():\n    return 1\n\n\ndef idle():\n    return 2\n"
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    project = tmp_path / "project"
+    (project / "directory").mkdir(parents=True)
+    (project / "data.txt").write_text("content")
+    (project / "sample_module.py").write_text(_MODULE)
+    return project
+
+
+@pytest.fixture
+def watched(root: Path) -> Watched:
+    """Watch a body in a forked child, as a call is watched."""
+
+    def run(
+        body: Callable[[], object], inherited: Consumption = _NOTHING
+    ) -> Consumption:
+        from testtorrent import _native
+
+        observer = Observer(root, _native.consumed)
+        with tempfile.TemporaryFile() as left:
+            child = os.fork()
+            if child == 0:
+                status = 1
+                try:
+                    # Only the project and the interpreter: this suite's own paths are no part of it.
+                    interpreter = (sys.prefix, sys.base_prefix)
+                    sys.path[:] = [
+                        str(root),
+                        *(p for p in sys.path if p.startswith(interpreter)),
+                    ]
+                    sys.dont_write_bytecode = True
+                    os.chdir(root)
+                    watching = observer.watch(inherited)
+                    body()
+                    pickle.dump(watching.close(), left)
+                    left.flush()
+                    status = 0
+                finally:
+                    os._exit(status)
+            assert os.waitpid(child, 0)[1] == 0
+            left.seek(0)
+            result: Consumption = pickle.load(left)
+        return result
+
+    return run
+
+
+def _slots(consumption: Consumption) -> dict[str, object]:
+    assert consumption.not_shared is None, consumption.not_shared
+    return {str(entry["slot"]): entry.get("digest") for entry in consumption.consumed}
+
+
+def _import_and_run() -> None:
+    import sample_module
+
+    sample_module.ran()
+
+
+# §5
+def test_consumed_is_every_fact_that_had_it_been_different_could_have_changed_the_answer(
+    watched: Watched, root: Path
+) -> None:
+    """Consumed is every fact that, had it been different, could have changed the answer, including what was looked for and not found."""
+
+    def body() -> None:
+        (root / "data.txt").read_text()
+        (root / "missing.txt").exists()
+        os.environ.get("SAMPLE_NAME")
+
+    slots = _slots(watched(body))
+    assert {"file:data.txt", "file:missing.txt", "env:SAMPLE_NAME"} <= slots.keys()
+
+
+# §5 one rule; DECISIONS
+def test_if_something_consumed_cannot_be_observed_reliably_the_answer_is_not_shared_and_the(
+    watched: Watched,
+) -> None:
+    """If something consumed cannot be observed reliably, the answer is not shared and the question is asked every time."""
+    result = watched(lambda: dict(os.environ))
+    assert result.not_shared
+    assert result.consumed == ()
+
+
+# §5 observers
+def test_the_file_trace_follows_the_answering_process_and_every_thread_and_process_it_creates(
+    watched: Watched, root: Path
+) -> None:
+    """The file trace follows the answering process and every thread and process it creates."""
+
+    def body() -> None:
+        thread = threading.Thread(target=(root / "data.txt").read_text)
+        thread.start()
+        thread.join()
+        child = os.fork()
+        if child == 0:
+            os.path.exists(root / "from_child")
+            os._exit(0)
+        os.waitpid(child, 0)
+
+    assert {"file:data.txt", "file:from_child"} <= _slots(watched(body)).keys()
+
+
+# §5 observers
+def test_the_interpreter_s_monitoring_says_which_functions_ran_and_which_environment_names_were(
+    watched: Watched,
+) -> None:
+    """The interpreter's monitoring says which functions ran and which environment names were asked for."""
+
+    def body() -> None:
+        _import_and_run()
+        os.getenv("SAMPLE_NAME")
+
+    slots = _slots(watched(body))
+    assert "python-function:sample_module.py:ran" in slots
+    assert "python-function:sample_module.py:idle" not in slots
+    assert "env:SAMPLE_NAME" in slots
+
+
+# §5 row; B5
+def test_file_content_is_consumed_precisely_by_the_file_trace_whatever_mode_the_file_was_opened(
+    watched: Watched, root: Path
+) -> None:
+    """File content is consumed precisely by the file trace, whatever mode the file was opened in; B5."""
+
+    def body() -> None:
+        with open(root / "data.txt", "r+") as handle:
+            handle.read()
+
+    assert _slots(watched(body))["file:data.txt"]
+
+
+# §5 row
+def test_one_function_and_the_module_without_function_bodies_are_consumed_precisely_from_python(
+    watched: Watched,
+) -> None:
+    """One function and the module without function bodies are consumed precisely from Python 3.12; below it the whole file is."""
+    slots = _slots(watched(_import_and_run))
+    assert "python-function:sample_module.py:ran" in slots
+    assert "python-module:sample_module.py" in slots
+    assert "file:sample_module.py" not in slots
+
+
+# §5 row; B11
+def test_a_configuration_key_is_consumed_precisely_for_the_keys_pytest_itself_reads_otherwise() -> (
+    None
+):
+    """A configuration key is consumed precisely for the keys pytest itself reads, otherwise the whole file; B11."""
+    # Fails: pytest reads its configuration before any watch and PytestSide names no keys read.
+    pytest.fail("no source for the configuration keys pytest reads")
+
+
+# §5 row
+def test_a_path_looked_for_and_absent_is_consumed_as_absent(
+    watched: Watched, root: Path
+) -> None:
+    """A path looked for and absent is consumed as absent."""
+    slots = _slots(watched((root / "missing.txt").exists))
+    assert slots["file:missing.txt"] is None
+
+
+# §5 row; B2
+def test_a_directory_listing_is_consumed_precisely_so_a_new_file_or_override_changes_it_b2(
+    watched: Watched, root: Path
+) -> None:
+    """A directory listing is consumed precisely, so a new file or override changes it; B2."""
+
+    def body() -> None:
+        os.listdir(root / "directory")
+
+    before = _slots(watched(body))["listing:directory"]
+    (root / "directory" / "new").write_text("")
+    assert _slots(watched(body))["listing:directory"] != before
+
+
+# §5 row
+def test_an_environment_name_read_from_python_is_consumed_precisely(
+    watched: Watched,
+) -> None:
+    """An environment name read from Python is consumed precisely."""
+    slots = _slots(watched(lambda: "SAMPLE_NAME" in os.environ))
+    assert [s for s in slots if s.startswith("env:") and s not in ALWAYS_BOUND] == [
+        "env:SAMPLE_NAME"
+    ]
+
+
+# §5 row; B7
+def test_the_whole_environment_listed_is_not_shared_b7(watched: Watched) -> None:
+    """The whole environment listed is not shared; B7."""
+    assert watched(lambda: list(os.environ)).not_shared == "whole environment listed"
+
+
+# §5 row
+def test_environment_read_by_native_code_or_a_child_program_is_not_shared(
+    watched: Watched,
+) -> None:
+    """Environment read by native code or a child program is not shared."""
+    assert watched(lambda: os.system("true")).not_shared
+
+
+# §5 row; B8
+def test_a_package_version_is_consumed_precisely_the_file_trace_maps_each_file_read_to_its(
+    watched: Watched,
+) -> None:
+    """A package version is consumed precisely: the file trace maps each file read to its distribution, direct or transitive; B8."""
+
+    def body() -> None:
+        import openapi_python_client  # noqa: F401 - an installed package nothing here imported
+
+    assert "package:openapi-python-client" in _slots(watched(body))
+
+
+# §5 row
+def test_interpreter_and_platform_are_bound_by_every_answer(watched: Watched) -> None:
+    """Interpreter and platform are bound by every answer."""
+    assert set(ALWAYS_BOUND) <= _slots(watched(lambda: None)).keys()
+
+
+# §5 row
+def test_all_installed_packages_listed_are_consumed_as_the_listing_of_the_package_directories(
+    watched: Watched,
+) -> None:
+    """All installed packages listed are consumed as the listing of the package directories."""
+    import importlib
+    import importlib.metadata
+
+    def body() -> None:
+        # Listings cached before the watch are the holder's consumption, not this one's.
+        importlib.invalidate_caches()
+        list(importlib.metadata.distributions())
+
+    slots = _slots(watched(body))
+    assert any(f"listing:{site}" in slots for site in site_directories())
+
+
+# §5 row; B3; B4
+def test_files_read_by_a_subprocess_or_thread_are_consumed_precisely_b3_b4(
+    watched: Watched, root: Path
+) -> None:
+    """Files read by a subprocess or thread are consumed precisely; B3 B4."""
+
+    def body() -> None:
+        thread = threading.Thread(target=(root / "data.txt").read_text)
+        thread.start()
+        thread.join()
+
+    assert _slots(watched(body))["file:data.txt"]
+
+
+# §5 row
+def test_a_subprocess_also_reads_environment_unseen_so_its_answer_is_not_shared(
+    watched: Watched, root: Path
+) -> None:
+    """A subprocess also reads environment unseen, so its answer is not shared."""
+    assert watched(
+        lambda: subprocess.run(
+            ["cat", str(root / "data.txt")], capture_output=True, check=False
+        )
+    ).not_shared
+
+
+# §5 row; B12
+def test_a_thread_or_process_still_alive_when_the_answer_closes_means_the_answer_is_not_shared(
+    watched: Watched,
+) -> None:
+    """A thread or process still alive when the answer closes means the answer is not shared; B12."""
+    result = watched(
+        lambda: threading.Thread(target=time.sleep, args=(30,), daemon=True).start()
+    )
+    assert result.not_shared
+
+
+# §5 row
+def test_a_file_outside_the_root_that_the_question_did_not_create_means_the_answer_is_not_shared(
+    watched: Watched, tmp_path: Path
+) -> None:
+    """A file outside the root that the question did not create means the answer is not shared."""
+    (tmp_path / "outside").write_text("x")
+    assert watched((tmp_path / "outside").read_text).not_shared
+
+
+# §5 row
+def test_a_network_or_a_service_the_run_did_not_start_means_the_answer_is_not_shared(
+    watched: Watched,
+) -> None:
+    """A network or a service the run did not start means the answer is not shared."""
+
+    def body() -> None:
+        with socket.socket() as connection:
+            connection.connect_ex(("127.0.0.1", 9))
+
+    assert watched(body).not_shared
+
+
+# §5 row
+def test_another_question_s_answer_is_consumed_as_answer_question_id() -> None:
+    """Another question's answer is consumed as `answer:<question id>`."""
+    # Fails: no call hands a watch the id of an answer the question read.
+    pytest.fail("no unit tells observe which answers were read")
+
+
+# §5 row; DECISIONS 3
+def test_the_clock_and_randomness_are_not_consumed(watched: Watched) -> None:
+    """The clock and randomness are not consumed."""
+
+    def body() -> None:
+        time.time()
+        os.urandom(8)
+
+    assert _slots(watched(body)) == _slots(watched(lambda: None))
+
+
+# §5
+def test_a_run_without_a_file_trace_asks_every_question_shares_nothing_sends_nothing_and_says_so(
+    watched: Watched, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run without a file trace asks every question, shares nothing, sends nothing and says so."""
+    monkeypatch.setenv("PATH", "")
+    from testtorrent import _native
+
+    assert Observer(root, _native.consumed).unavailable() == "no file trace"
+    assert watched(lambda: None).not_shared == "no file trace"
+
+
+# §5 two rules; B25; B26
+def test_watching_never_replaces_or_modifies_anything_that_code_outside_the_plugin_can_see_b25(
+    watched: Watched,
+) -> None:
+    """Watching never replaces or modifies anything that code outside the plugin can see; B25 B26."""
+    seen = (builtins.open, builtins.__import__, os.environ, os.stat, subprocess.Popen)
+
+    def body() -> None:
+        now = (
+            builtins.open,
+            builtins.__import__,
+            os.environ,
+            os.stat,
+            subprocess.Popen,
+        )
+        assert all(a is b for a, b in zip(seen, now, strict=True))
+
+    watched(body)
+
+
+# §5; §2
+def test_a_child_s_consumed_is_what_it_inherited_from_its_holders_plus_what_it_read_itself(
+    watched: Watched, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A child's consumed is what it inherited from its holders plus what it read itself."""
+    inherited = Consumption(({"slot": "file:held.py", "digest": "0"},))
+    # A module loaded before any watch, as a conftest is.
+    (root / "loaded.py").write_text("")
+    loaded = types.ModuleType("loaded")
+    loaded.__file__ = str(root / "loaded.py")
+    monkeypatch.setitem(sys.modules, "loaded", loaded)
+    slots = _slots(watched((root / "data.txt").read_text, inherited))
+    assert {
+        "file:held.py",
+        "file:data.txt",
+        "file:loaded.py",
+        "file:pytest.ini",
+    } <= slots.keys()
+
+
+# §5; B6
+def test_a_stat_of_a_file_s_size_consumes_that_file_s_content_b6(
+    watched: Watched, root: Path
+) -> None:
+    """A stat of a file's size consumes that file's content; B6."""
+    assert _slots(watched(lambda: (root / "data.txt").stat().st_size))["file:data.txt"]
+
+
+# DECISIONS 4
+def test_a_local_database_is_shared_only_if_the_run_started_it() -> None:
+    """A local database is shared only if the run started it."""
+    # Fails: nothing marks a service as started by the run; any connection is not shared.
+    pytest.fail("no unit says which services the run started")
+
+
+# §5 row
+def test_a_file_s_times_are_not_consumed(watched: Watched, root: Path) -> None:
+    """A file's times are not consumed."""
+
+    def body() -> None:
+        (root / "data.txt").stat()
+
+    before = _slots(watched(body))
+    os.utime(root / "data.txt", (1, 1))
+    assert _slots(watched(body)) == before
