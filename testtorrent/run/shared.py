@@ -87,6 +87,18 @@ def _lacks(listed: Mapping[str, PlanFragment], question: str) -> bool:
     return fragment is not None and fragment.state not in ("satisfied", "failed")
 
 
+def pending(listed: Mapping[str, PlanFragment], asked: fixtures.Asked) -> bool:
+    """Say whether a test is left: its call, or the test itself, is still to be answered."""
+    # The plan lists a test's call as left, and need not list the test question above it.
+    return _lacks(listed, asked.call.id) or _lacks(listed, asked.test.id)
+
+
+def has_failed(listed: Mapping[str, PlanFragment], asked: fixtures.Asked) -> bool:
+    """Say whether a plan lists a test, or its call, as answered failed."""
+    found = (listed.get(asked.test.id), listed.get(asked.call.id))
+    return any(fragment is not None and fragment.state == "failed" for fragment in found)
+
+
 class Shared:
     """The answers of one directory, shared through one run."""
 
@@ -176,10 +188,9 @@ class Shared:
         failed: dict[str, str] = {}
         for item in items:
             asked = fixtures.asked(item)
-            fragment = waiting.get(asked.test.id)
-            if unknown or (fragment is not None and fragment.state not in ("satisfied", "failed")):
+            if unknown or (not has_failed(waiting, asked) and pending(waiting, asked)):
                 to_run.add(item.nodeid)
-            elif fragment is not None and fragment.state == "failed":
+            elif has_failed(waiting, asked):
                 failed[item.nodeid] = fixtures.failure(asked, waiting, self.session.fetch)
         self._items = items
         self._known_failed = set(failed)
@@ -203,8 +214,7 @@ class Shared:
     def failure(self, item: pytest.Item, listed: Mapping[str, PlanFragment]) -> str | None:
         """Give the report of a test a peer has answered, None when it passed."""
         asked = fixtures.asked(item)
-        fragment = listed.get(asked.test.id)
-        if fragment is None or fragment.state != "failed":
+        if not has_failed(listed, asked):
             return None
         try:
             return fixtures.failure(asked, listed, self.session.fetch)

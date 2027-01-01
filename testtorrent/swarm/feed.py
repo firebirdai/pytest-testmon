@@ -100,11 +100,11 @@ class Watch:
         )
         follower.start()
 
-    def answered(self, question: str) -> bool:
-        """Say whether a question of this run has a standing answer."""
+    def answered(self, *questions: str) -> bool:
+        """Say whether none of these questions of this run is still to be answered."""
         with self._lock:
-            listed = self._left.get(question)
-        return listed is None or listed.state in ("satisfied", "failed")
+            found = [self._left.get(question) for question in questions]
+        return all(listed is None or listed.state in ("satisfied", "failed") for listed in found)
 
     def started(self, question: str) -> bool:
         """Say whether a peer is working on a question."""

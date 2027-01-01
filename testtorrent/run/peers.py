@@ -97,6 +97,12 @@ def _watch(shared: Shared, options: Options) -> Watch | None:
         return None
 
 
+def _done(watch: Watch, item: pytest.Item) -> bool:
+    """Say whether peers have answered a test: neither its call nor the test is left."""
+    asked = fixtures.asked(item)
+    return watch.answered(asked.call.id, asked.test.id)
+
+
 def _elsewhere(queue: deque) -> None:
     """Go on in an order of its own: a peer is taking the same work in the same order."""
     # BitTorrent's random piece: two peers that walk one list in step would do all of it twice.
@@ -169,7 +175,7 @@ class _Turns:
 
     def _answered(self, item: pytest.Item) -> bool:
         """Say whether a peer has answered a test this run has not started."""
-        return self.watch is not None and self.watch.answered(fixtures.asked(item).test.id)
+        return self.watch is not None and _done(self.watch, item)
 
     def _dropped(self, item: pytest.Item) -> Step:
         """Report a peer's answer in place of running the test."""
@@ -374,7 +380,7 @@ def _peer(
         if watch is None:
             return False
         asked = fixtures.asked(items[index])
-        if watch.answered(asked.test.id):
+        if watch.answered(asked.call.id, asked.test.id):
             pipe.send(("answered", index, shared.failure(items[index], watch.listed())))
         elif index not in postponed and watch.started(asked.call.id):
             postponed.add(index)
@@ -390,7 +396,7 @@ def _peer(
         item = items[current]
         after = None if following is None else items[following]
         # A peer may have answered it while the test before it ran.
-        if not (watch is not None and watch.answered(fixtures.asked(item).test.id) and drop(current)):
+        if not (watch is not None and _done(watch, item) and drop(current)):
             kept.before(item)
             shared.starting(item)
             yield Step(item, True, after)
