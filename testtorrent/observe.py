@@ -83,7 +83,8 @@ class _Watch:
                 tools[source_of(path[len(root) :])] += count
         data = {name for name, count in read.opens.items() if count > tools[name]}
         data |= {path[len(root) :] for path in seen.data if path.startswith(root)}
-        return Consumption(_facts(read), data=frozenset(data), started=self.started, wrote=wrote)
+        made = tuple(sorted(read.made))
+        return Consumption(_facts(read), data=frozenset(data), started=self.started, wrote=wrote, made=made)
 
     def _changed(self, slots: dict[str, bool], wrote: set[str]) -> str | None:
         """A consumed file someone else changed since the watch began. What the run wrote itself is its

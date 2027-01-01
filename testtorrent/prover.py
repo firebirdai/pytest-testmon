@@ -4,14 +4,14 @@ usage: python -m testtorrent.prover [--environment VALUE] [PYTEST OPTION ...]
 """
 
 import base64
+import hashlib
 import json
 import os
 import site
 import sys
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from glob import glob
-from itertools import groupby
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -82,18 +82,13 @@ class Prover:
         outcomes = answered["tests"]
         ran = [t for t in tests if outcomes[t]["outcome"] != "not_run"]
         common, extras, refusal = self._consumed(answered["ran"], ran)
-        labels: Iterator[str] = (f"s{n}" for n in range(sys.maxsize))
-        shared: list[str] = []
+        sets = _Sets()
+        shared = yield from sets.tree(common)
         own: dict[str, list[str]] = {}
-        for chunk in _by_directory(common):
-            shared.append(next(labels))
-            yield {"type": "set", "id": shared[-1], "consumed": chunk}
-        # Extras too long for an answer's line are sets of their own, sent before any answer.
+        # Extras too long for an answer's line are a tree of their own, sent before any answer.
         for test, entries in extras.items():
             if _size(entries) > _EXTRA_BYTES:
-                for chunk in _by_directory(entries):
-                    own.setdefault(test, []).append(next(labels))
-                    yield {"type": "set", "id": own[test][-1], "consumed": chunk}
+                own[test] = yield from sets.tree(entries)
                 extras[test] = []
         for a in asks:
             test = a["test"]
@@ -101,8 +96,7 @@ class Prover:
             if test in extras and refusal:
                 line["not_shared"] = refusal
             elif test in extras:
-                sets = [*shared, *own.get(test, [])]
-                line.update({"sets": sets, "consumed": extras[test]})
+                line.update({"sets": [*shared, *own.get(test, [])], "consumed": extras[test]})
             yield line
         yield from _wrote(answered["ran"])
         yield _END
@@ -119,9 +113,8 @@ class Prover:
         # Sets only for a list that will name them.
         if found["ran"] is not None and len(found["errors"]) < len(files):
             common, _, refusal = self._consumed(found["ran"], [""])
-            for chunk in [] if refusal else _by_directory(common):
-                sets.append(f"s{len(sets)}")
-                yield {"type": "set", "id": sets[-1], "consumed": chunk}
+            if not refusal:
+                sets = yield from _Sets().tree(common)
         for file in files:
             error = found["errors"].get(file)
             for name in found["tests"].get(file, []):
@@ -186,9 +179,10 @@ class Prover:
         # Files each of the tests has a block of: that they are there is said already.
         having = set.intersection(*({_path(n) for n in names} for names in each.values()))
         having |= {_path(name) for name in everywhere}
-        traced = _without_implied(self._root, traced, having)
-        named = {e["path"] for e in traced if e["kind"] in ("read", "absent")}
-        traced += [{"kind": "read", "path": path} for path in sorted(written - named)]
+        # A file the run wrote and had not read before: only that its name was there or not is an input.
+        read = {e["path"] for e in traced if e["kind"] == "read"}
+        traced += [{"kind": "absent", "path": path} for path in sorted(written - read)]
+        traced = _as_the_tree_has_them(self._root, traced, having, set(ran["made"]))
         common = traced + [{"kind": "block", "name": name} for name in sorted(everywhere)]
         extras = {t: [{"kind": "block", "name": n} for n in sorted(names - in_all)] for t, names in each.items()}
         return common, extras, None
@@ -221,10 +215,9 @@ class Prover:
         for file in files:
             sums = checksums(self._root / file)
             if sums is None:
-                # Only a name that is not there is absent; `exists` answers False for a bad name too.
+                # A name that is not there has nothing; `exists` answers False for a bad name too.
                 there = os.path.exists(self._root / file) or "\0" in file
-                kind = "read" if there else "absent"
-                found[file] = [{"kind": kind, "path": file}]
+                found[file] = [{"kind": "read", "path": file}] if there else []
             else:
                 found[file] = _entries(file, sums)
         return {"files": found}
@@ -263,6 +256,7 @@ class Prover:
             "data": sorted(consumption.data),
             "started": consumption.started,
             "wrote": consumption.wrote,
+            "made": consumption.made,
         }
 
     def _of_tree(self, measured: dict[str, set[int]]) -> dict[str, set[int]]:
@@ -392,21 +386,6 @@ def _size(entries: Iterable[dict[str, str]]) -> int:
     return sum(len(json.dumps(entry)) + 2 for entry in entries)
 
 
-def _packed(entries: Entries) -> Iterator[Entries]:
-    """The entries in order, cut so that each piece fits a line: the same entries, the same cuts."""
-    chunk: Entries = []
-    size = 0
-    for entry in entries:
-        grown = _size([entry])
-        if chunk and size + grown > _SET_BYTES:
-            yield chunk
-            chunk, size = [], 0
-        chunk.append(entry)
-        size += grown
-    if chunk:
-        yield chunk
-
-
 def _path(block: str) -> str:
     return block.rpartition("#")[0]
 
@@ -417,47 +396,98 @@ def _directory(entry: Mapping[str, str]) -> tuple[int, str]:
     return (0, "") if path is None else (1, os.path.dirname(path))
 
 
-def _by_directory(entries: Entries) -> Iterator[Entries]:
-    """One set for each directory, its entries sorted, so that every file and pull request that used a
-    directory the same way sends the same bytes."""
-    ordered = sorted(entries, key=lambda e: (_directory(e), e["kind"], e.get("path") or e.get("name")))
-    for _, group in groupby(ordered, key=_directory):
-        yield from _packed(list(group))
+class _Sets:
+    """The sets of one reply. Each holds the entries of one directory and names the sets of the directories
+    under it, so one label stands for all that was consumed under a directory, and two replies that used a
+    directory the same way send the same content for it."""
+
+    def __init__(self) -> None:
+        self._labels = (f"s{n}" for n in range(sys.maxsize))
+
+    def tree(self, entries: Entries) -> Generator[Reply, None, list[str]]:
+        """The set lines for these entries, children first; returns the root's label, if there are any."""
+        direct: dict[str, Entries] = {}
+        under: dict[str, set[str]] = {}
+        for entry in sorted(entries, key=lambda e: (e["kind"], e.get("path") or e.get("name"))):
+            path = _directory(entry)
+            direct.setdefault(path, []).append(entry)
+            while path:
+                under.setdefault(os.path.dirname(path), set()).add(path)
+                path = os.path.dirname(path)
+        if not entries:
+            return []
+        return [(yield from self._node("", direct, under))]
+
+    def _node(self, path: str, direct: dict[str, Entries], under: dict[str, set[str]]) -> Generator[Reply, None, str]:
+        children: list[tuple[str, str]] = []
+        for child in sorted(under.get(path, ())):
+            children.append((child, (yield from self._node(child, direct, under))))
+        entries = [(e.get("path") or e["name"], e) for e in direct.get(path, [])]
+        return (yield from self._set(entries, children, 0))
+
+    def _set(
+        self, entries: list[tuple[str, Mapping[str, str]]], children: list[tuple[str, str]], depth: int
+    ) -> Generator[Reply, None, str]:
+        """One set line. Too long a one is split by a byte of the hash of each name, the same everywhere."""
+        consumed = [e for _, e in entries]
+        labels = [label for _, label in children]
+        if _size(consumed) + _size(labels) > _SET_BYTES and depth < 32:
+            buckets: dict[int, tuple[list[tuple[str, Mapping[str, str]]], list[tuple[str, str]]]] = {}
+            for entry in entries:
+                buckets.setdefault(_byte(entry[0], depth), ([], []))[0].append(entry)
+            for child in children:
+                buckets.setdefault(_byte(child[0], depth), ([], []))[1].append(child)
+            consumed, labels = [], []
+            for byte in sorted(buckets):
+                labels.append((yield from self._set(*buckets[byte], depth + 1)))
+        label = next(self._labels)
+        yield {"type": "set", "id": label, "consumed": consumed, **({"sets": labels} if labels else {})}
+        return label
 
 
-def _without_implied(root: Path, entries: Entries, having: set[str]) -> Entries:
-    """The entries but those another one makes certain.
+def _byte(name: str, depth: int) -> int:
+    return hashlib.sha256(os.fsencode(name)).digest()[depth]
 
-    That a name is there: its content or a block of it is consumed, or of something under it. That it
-    is there or not: the listing of the directory that would hold it says so, but for a symbolic link,
-    whose target a listing does not tell.
+
+def _directory(entry: Mapping[str, str]) -> str:
+    """The directory whose set holds an entry: that of its path; the root's for named values, which have none."""
+    path = entry.get("path") or (_path(entry["name"]) if entry["kind"] == "block" else "")
+    return os.path.dirname(path)
+
+
+def _as_the_tree_has_them(root: Path, entries: Entries, having: set[str], made: set[str]) -> Entries:
+    """The entries with every look at a name said by what each state of the tree has.
+
+    A name that is there is certain when its content or a block of it is consumed, or of something
+    under it. Any other look, found or missed, is the listing of the directory that decides it.
     """
-    listed = {e["path"] for e in entries if e["kind"] == "listing"}
     held = having | {e["path"] for e in entries if e["kind"] == "read"}
     above = {str(parent) for path in held for parent in Path(path).parents}
-
-    def implied(entry: Mapping[str, str]) -> bool:
+    listings = {e["path"] for e in entries if e["kind"] == "listing"}
+    kept = [e for e in entries if e["kind"] not in ("exists", "absent", "listing")]
+    for entry in entries:
         kind, path = entry["kind"], entry.get("path", "")
-        if kind == "exists":
-            if path in held or path in above or (path in listed and not (root / path).is_symlink()):
-                return True
-            parent = os.path.dirname(path) or "."
-            return parent in listed and os.path.lexists(root / path) and not (root / path).is_symlink()
-        if kind != "absent":
-            return False
-        # The first name on the way that is not a real directory decides it.
-        at, names = ".", path.split("/")
-        for depth, name in enumerate(names):
-            here = root / at / name
-            if here.is_symlink():
-                return False
-            if not here.is_dir():
-                decided = not here.exists() or depth + 1 < len(names)
-                return decided and at in listed
-            at = os.path.normpath(os.path.join(at, name))
-        return False
+        if kind == "absent" or kind == "exists" and path != "." and path not in held | above:
+            listings.update(_deciding(root, path, made))
+    return kept + [{"kind": "listing", "path": path} for path in sorted(listings)]
 
-    return [e for e in entries if not implied(e)]
+
+def _deciding(root: Path, path: str, made: set[str], followed: int = 0) -> set[str]:
+    """The directories whose listings say whether `path` is there: the nearest on its way that the tree
+    has, and for a symbolic link also what decides its target, when that lies in the tree."""
+    at = "."
+    names = path.split("/")
+    for depth, name in enumerate(names):
+        here = name if at == "." else f"{at}/{name}"
+        if (root / here).is_symlink() and followed < 8:
+            target = os.path.relpath(os.path.realpath(root / here), root)
+            if target.split(os.sep)[0] == "..":
+                return {at}
+            return {at} | _deciding(root, "/".join((target, *names[depth + 1 :])), made, followed + 1)
+        if depth + 1 == len(names) or here in made or not (root / here).is_dir():
+            return {at}
+        at = here
+    return {at}
 
 
 def _wrote(ran: Reply) -> Iterator[Reply]:

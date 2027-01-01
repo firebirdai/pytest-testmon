@@ -32,6 +32,8 @@ class Read:
     opens: Counter[str] = field(default_factory=Counter)
     # What the run created, wrote, renamed or removed: its outputs.
     wrote: set[str] = field(default_factory=set)
+    # Of those, the names that were not there before: directories made and rename targets.
+    made: set[str] = field(default_factory=set)
     not_shared: str | None = None
 
 
@@ -134,7 +136,7 @@ class _Reading:
         if name in _CREATE:
             if not failed:
                 self.created.add(path)
-                self.writes(path)
+                self.writes(path, made=True)
             return
         if name in _MOVE:
             tail = args[first[2] :]
@@ -144,7 +146,7 @@ class _Reading:
             if not failed:
                 target = self.resolve(tail[: to[1]], to[0], here[0])
                 self.created.add(target)
-                self.writes(target)
+                self.writes(target, made=name.startswith("rename"))
                 if name.startswith("rename"):
                     self.writes(path)
             if not name.startswith("symlink"):
@@ -189,11 +191,13 @@ class _Reading:
         found = _ANNOTATION.search(before)
         return os.path.normpath(os.path.join(found[1] if found else cwd, path))
 
-    def writes(self, path: str) -> None:
+    def writes(self, path: str, made: bool = False) -> None:
         relative = _under(path, self.root)
         # No root holds `.git` or a cache directory, so there is nothing to say about them.
         if relative and not (environment(relative, self.omitted) or _cache(relative) or relative.split("/")[0] == ".git"):
             self.read_.wrote.add(relative)
+            if made:
+                self.read_.made.add(relative)
 
     def read(self, path: str, absent: bool, exists: bool = False, listed: bool = False) -> None:
         relative = _under(path, self.root)

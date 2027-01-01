@@ -76,7 +76,8 @@ def _gathered(kind: str, readline: Callable[[], str]) -> dict[str, Any]:
             break
         if line["type"] == "set":
             assert line["id"] not in sets
-            sets[line["id"]] = line["consumed"]
+            # Children come first: a label not yet defined fails here.
+            sets[line["id"]] = line["consumed"] + [e for label in line.get("sets", []) for e in sets[label]]
 
     def whole(line: dict[str, Any]) -> dict[str, Any]:
         found = {k: v for k, v in line.items() if k not in ("type", "sets")}
@@ -238,7 +239,7 @@ def _lib(root: Path, send: Send) -> dict[str, set[str]]:
     answers = _piece(send, "test_lib.py")
     assert {a["outcome"] for a in answers.values()} == {"pass"}
     held = [e for a in answers.values() for e in a["consumed"] if e.get("path") == "lib.py"]
-    assert all(e["kind"] == "exists" for e in held), held
+    assert not held, held
     return {name: _blocks(a, "lib.py") for name, a in answers.items()}
 
 
@@ -278,7 +279,7 @@ def test_a_comment_or_a_new_function(root: Path, start: Callable[..., Send]) -> 
 def test_a_file_that_does_not_parse_is_held_whole(root: Path, start: Callable[..., Send]) -> None:
     (root / "bad.py").write_text("def (:\n")
     files = start()("blocks", files=["bad.py", "gone.py"])["files"]
-    assert files == {"bad.py": [{"kind": "read", "path": "bad.py"}], "gone.py": [{"kind": "absent", "path": "gone.py"}]}
+    assert files == {"bad.py": [{"kind": "read", "path": "bad.py"}], "gone.py": []}
 
 
 def test_a_failing_test_names_what_it_consumed(start: Callable[..., Send]) -> None:
@@ -286,13 +287,13 @@ def test_a_failing_test_names_what_it_consumed(start: Callable[..., Send]) -> No
 
 
 def test_an_existence_check_consumes_presence_not_content(root: Path, start: Callable[..., Send]) -> None:
-    # In a directory nothing lists: a listing would say it already.
     (root / "data").mkdir()
     (root / "data/file.txt").write_text("unread")
     (root / "test_there.py").write_text("import os\ndef test_there():\n    assert os.path.exists('data/file.txt')\n")
     answer = _piece(start(), "test_there.py")["test_there"]
     assert answer["outcome"] == "pass"
-    assert [e["kind"] for e in answer["consumed"] if e.get("path") == "data/file.txt"] == ["exists"]
+    names = _shared(answer)
+    assert ("listing", "data") in names and not [n for n in names if n[1] == "data/file.txt"], names
 
 
 def test_blocks_answers_any_file_and_never_raises(root: Path, start: Callable[..., Send]) -> None:
@@ -688,6 +689,63 @@ def _entry_set(entries: list[dict[str, str]]) -> set[str]:
     return {json.dumps(e, sort_keys=True) for e in entries}
 
 
+def _dir(entry: dict[str, str]) -> str:
+    return os.path.dirname(entry.get("path") or (entry["name"].rpartition("#")[0] if entry["kind"] == "block" else ""))
+
+
+def _lines_of(lines: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {line["id"]: line for line in lines if line["type"] == "set"}
+
+
+def _reached(lines: list[dict[str, Any]], label: str) -> list[dict[str, str]]:
+    line = _lines_of(lines)[label]
+    return line["consumed"] + [e for child in line.get("sets", []) for e in _reached(lines, child)]
+
+
+def _content(lines: list[dict[str, Any]], label: str) -> str:
+    """What a set is, whatever the labels of one reply: its entries and what the sets it names are."""
+    line = _lines_of(lines)[label]
+    return json.dumps([line["consumed"], sorted(_content(lines, child) for child in line.get("sets", []))])
+
+
+def _subtree(lines: list[dict[str, Any]], directory: str) -> set[str]:
+    sets = _lines_of(lines)
+    return {_content(lines, s) for s, line in sets.items() if any(_dir(e) == directory for e in line["consumed"])}
+
+
+def test_one_label_stands_for_all_that_the_tests_share(root: Path, start: Callable[..., Send]) -> None:
+    modules = [
+        f"{directory}/{name}.py" for directory in ("pkg", "pkg/mid", "pkg/mid/leaf") for name in ("__init__", "one")
+    ]
+    (root / "pkg/mid/leaf").mkdir(parents=True)
+    for module in modules:
+        (root / module).write_text("def f():\n    return 1\n")
+    for name in ("test_a.py", "test_b.py"):
+        (root / name).write_text(
+            "import pytest\nimport pkg.one, pkg.mid.one, pkg.mid.leaf.one\n\n"
+            "@pytest.mark.parametrize('n', range(30))\ndef test_n(n):\n    assert pkg.mid.leaf.one.f\n"
+        )
+    send = start()
+    replies = []
+    for file in ("test_a.py", "test_b.py"):
+        tests = send("collect", file=file)["tests"]
+        replies.append(send("ask_piece", piece=file, asks=[{"id": t, "test": t} for t in tests]))
+    for reply in replies:
+        answers = [line for line in reply["lines"] if line["type"] == "answer"]
+        labels = {tuple(a["sets"]) for a in answers}
+        assert len(answers) == 30 and len(labels) == 1 and len(next(iter(labels))) == 1, labels
+        assert all(len(a["consumed"]) <= 2 for a in answers)
+        # The root's label reaches every set sent, and every entry once: the flat list.
+        reached = _reached(reply["lines"], next(iter(labels))[0])
+        flat = [e for line in _lines_of(reply["lines"]).values() for e in line["consumed"]]
+        assert sorted(map(json.dumps, reached)) == sorted(map(json.dumps, flat))
+        assert len(_entry_set(reached)) == len(reached)
+        named = {e.get("path") or e["name"].rpartition("#")[0] for e in reached if e["kind"] in ("block", "read")}
+        assert set(modules) <= named, named
+    first, second = (_subtree(reply["lines"], "pkg") for reply in replies)
+    assert first == second and len(first) == 1, (first, second)
+
+
 def test_what_every_test_consumed_is_sent_once_in_sets(root: Path, start: Callable[..., Send]) -> None:
     modules = _long_tree(root, 1800)
     (root / "lib.py").write_text("".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(30)))
@@ -705,16 +763,15 @@ def test_what_every_test_consumed_is_sent_once_in_sets(root: Path, start: Callab
     sets = {line["id"]: line["consumed"] for line in lines if line["type"] == "set"}
     answers = {line["id"].split("::")[1]: line for line in lines if line["type"] == "answer"}
     common = answers["test_n[0]"]["sets"]
-    assert len(common) > 1 and all(answers[f"test_n[{n}]"]["sets"] == common for n in range(30))
+    assert len(common) == 1 and all(answers[f"test_n[{n}]"]["sets"] == common for n in range(30))
     # The lazy test's own imports are too long for its line: sets that only it names.
-    assert answers["test_lazy"]["sets"][: len(common)] == common and len(answers["test_lazy"]["sets"]) > len(common)
+    assert answers["test_lazy"]["sets"][:1] == common and len(answers["test_lazy"]["sets"]) == 2
     assert all(len(a["consumed"]) <= 2 for a in answers.values())
-    sent = [e for label in common for e in sets[label]]
+    sent = _reached(reply["lines"], common[0])
     assert len(_entry_set(sent)) == len(sent) >= 900
     # One directory to a set.
     for label, entries in sets.items():
-        paths = [e.get("path") or (e["name"].rpartition("#")[0] if e["kind"] == "block" else None) for e in entries]
-        assert len({None if p is None else os.path.dirname(p) for p in paths}) == 1, label
+        assert len({_dir(e) for e in entries}) <= 1, label
     # What a test needs is what it needs asked alone.
     for name in ("test_n[3]", "test_lazy"):
         test = f"test_many.py::{name}"
@@ -730,6 +787,9 @@ def test_a_collection_too_long_for_a_line_comes_in_sets(root: Path, start: Calla
     kinds = [line["type"] for line in reply["lines"]]
     assert kinds == ["set"] * (len(kinds) - 3) + ["test", "collected", "end"] and len(kinds) > 4, kinds
     assert len(reply["consumed"]) >= 1800 and not reply["lines"][-2]["consumed"]
+    # One directory too long for a line: its set holds only the sets it was split into.
+    split = [line for line in reply["lines"] if line["type"] == "set" and not line["consumed"]]
+    assert len(split) == 1 and len(split[0]["sets"]) > 1, [len(line["consumed"]) for line in split]
 
 
 def test_each_reply_that_lists_is_one_line_an_item(root: Path, start: Callable[..., Send]) -> None:
@@ -749,37 +809,58 @@ def test_two_files_that_import_a_package_send_the_same_sets_for_it(root: Path, s
     (root / "test_b.py").write_text("import os\nimport pkg.sub.two, pkg.one\n\ndef test_b():\n    assert os\n\ndef test_c():\n    pass\n")
     send = start()
 
-    def sets(reply: dict[str, Any]) -> set[str]:
-        found = [line["consumed"] for line in reply["lines"] if line["type"] == "set"]
-        return {json.dumps(c) for c in found if "pkg/" in json.dumps(c)}
-
-    first, second = (sets(send("collect", file=f"test_{n}.py")) for n in "ab")
-    assert first == second and len(first) == 2, (first, second)
+    first, second = (_subtree(send("collect", file=f"test_{n}.py")["lines"], "pkg") for n in "ab")
+    assert first == second and len(first) == 1, (first, second)
     asked = [
-        sets(send("ask_piece", piece=f, asks=[{"id": t, "test": t} for t in send("collect", file=f)["tests"]]))
+        _subtree(send("ask_piece", piece=f, asks=[{"id": t, "test": t} for t in send("collect", file=f)["tests"]])["lines"], "pkg")
         for f in ("test_a.py", "test_b.py")
     ]
     assert asked[0] == asked[1] == first, asked
 
 
-def test_a_fact_another_one_makes_certain_is_not_sent(root: Path, start: Callable[..., Send]) -> None:
-    (root / "data/deep").mkdir(parents=True)
-    (root / "other").mkdir()
-    (root / "data/there.txt").write_text("1")
-    (root / "data/read.txt").write_text("1")
-    (root / "data/dangling").symlink_to("nowhere")
-    (root / "lib.py").write_text(_LIB)
-    body = (
-        "import lib\nos.listdir('data')\nopen('data/read.txt').read()\n"
-        "for name in ('data/there.txt', 'data/read.txt', 'data/gone', 'data/gone/more', 'data/there.txt/under',\n"
-        "             'data/dangling', 'data/deep/gone', 'other/gone'):\n    os.path.exists(name)"
-    )
-    names = _shared(_answer(root, start(), body))
-    probes = {(k, p) for k, p in names if k in ("exists", "absent") and p.startswith(("data", "other", "lib"))}
-    # What no listing tells: a link's target, and what is in a directory that was not listed.
-    assert {("absent", "data/dangling"), ("absent", "data/deep/gone"), ("absent", "other/gone")} <= probes, probes
-    assert all(p == "data/dangling" or p.startswith(("data/deep/", "other/")) for _, p in probes), probes
-    assert ("read", "data/read.txt") in names and ("listing", "data") in names
+def _looks(root: Path, start: Callable[..., Send], body: str) -> set[str]:
+    """The directories whose listings this body adds to what a plain test lists, which is the top ones."""
+    send = start()
+    plain = {p for k, p in _shared(_answer(root, send, "pass")) if k == "listing"}
+    names = _shared(_answer(root, send, body))
+    assert not [n for n in names if n[0] in ("absent", "exists")], names
+    return {p for k, p in names if k == "listing"} - plain
+
+
+@pytest.mark.parametrize(
+    "looked,listed",
+    [
+        ("box/a/b/c.py", {"box/a/b"}),
+        ("box/a/gone/c.py", {"box/a"}),
+        ("box/a/b/file.txt/under", {"box/a/b"}),
+        ("box/a/b/file.txt", {"box/a/b"}),
+        ("box/a/b/dangling", {"box/a/b", "box/c"}),
+        ("box/a/b/outside", {"box/a/b"}),
+        ("/etc/nothing_here", set()),
+        ("../nothing_here", set()),
+    ],
+)
+def test_a_look_is_the_listing_that_decides_it(
+    root: Path, start: Callable[..., Send], looked: str, listed: set[str]
+) -> None:
+    (root / "box/a/b").mkdir(parents=True)
+    (root / "box/c").mkdir()
+    (root / "box/a/b/file.txt").write_text("1")
+    (root / "box/a/b/dangling").symlink_to("../../c/nowhere")
+    (root / "box/a/b/outside").symlink_to("/nowhere/at/all")
+    assert _looks(root, start, f"os.path.exists('{looked}')") == listed
+
+
+def test_a_look_under_a_directory_the_run_made_is_the_listing_above_it(root: Path, start: Callable[..., Send]) -> None:
+    (root / "box/a").mkdir(parents=True)
+    body = "os.makedirs('box/a/made/deep', exist_ok=True)\nos.path.exists('box/a/made/deep/gone')"
+    assert _looks(root, start, body) == {"box/a"}
+
+
+def test_a_look_a_consumed_file_makes_certain_adds_nothing(root: Path, start: Callable[..., Send]) -> None:
+    (root / "a").mkdir()
+    (root / "a/read.txt").write_text("1")
+    assert _looks(root, start, "open('a/read.txt').read()\nos.path.exists('a/read.txt')\nos.path.isdir('a')") == set()
 
 
 def test_many_files_are_collected_in_one_session(root: Path, start: Callable[..., Send]) -> None:
@@ -847,7 +928,9 @@ def test_what_the_run_writes_is_not_a_change(root: Path, start: Callable[..., Se
     (answer,) = reply["answers"]
     assert answer["outcome"] == "pass", answer
     names = _shared(answer)
-    assert {("read", "data.txt"), ("read", "old.txt"), ("read", "gen.py")} <= names, names
+    # `gen.py` was not there: only the listing it was looked for in.
+    assert {("read", "data.txt"), ("read", "old.txt"), ("listing", ".")} <= names, names
+    assert not [n for k, n in names if n == "gen.py"], names
     assert not [n for k, n in names if k == "block" and n.startswith("gen.py")], names
     assert set(reply["wrote"]) == {"data.txt", "out.txt", "old.txt", "new.txt", "gen.py"}, reply["wrote"]
 

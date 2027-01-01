@@ -16,3 +16,5 @@ class Consumption:
     started: int = 0
     # What the run itself created, wrote, renamed or removed in the tree.
     wrote: tuple[str, ...] = ()
+    # Of those, the names that were not there before.
+    made: tuple[str, ...] = ()
