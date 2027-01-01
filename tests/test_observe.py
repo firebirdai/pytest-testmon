@@ -588,6 +588,52 @@ def test_project_code_loaded_before_an_unwatched_start_is_not_shared(
     assert watched(lambda: None).not_shared == "project code loaded before the watch"
 
 
+_STARTED = """
+import json, pytest
+
+class Seeing:
+    def pytest_sessionfinish(self, session):
+        from testtorrent import _native
+        from testtorrent.observe import Observer
+        from testtorrent.types import Consumption
+
+        observer = Observer(session.config.rootpath, _native.consumed)
+        for _ in range(2):
+            seen = observer.watch(Consumption()).close()
+            print("SEEN", json.dumps([seen.not_shared, [f["slot"] for f in seen.consumed]]))
+
+# Collecting alone is left to pytest, so no server is asked.
+pytest.main(["--testtorrent", "--collect-only", "-q", "-p", "no:cacheprovider"], plugins=[Seeing()])
+"""
+
+
+# §5 observers
+def test_what_a_conftest_reads_at_import_is_consumed_by_every_test_of_that_directory(tmp_path: Path) -> None:
+    """The watch covers what pytest imports of the project before it collects."""
+    (tmp_path / "data.txt").write_text("content")
+    (tmp_path / "test_one.py").write_text("def test_one():\n    pass\n")
+    (tmp_path / "conftest.py").write_text(
+        "import os\nfrom pathlib import Path\n"
+        "(Path(__file__).parent / 'data.txt').read_text()\n"
+        "os.environ.get('SAMPLE_NAME')\n"
+    )
+    environment = {
+        **os.environ,
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "TESTTORRENT_URL": "http://127.0.0.1:9",
+        "TESTTORRENT_API_KEY": "unused",
+    }
+    ran = subprocess.run(
+        [sys.executable, "-c", _STARTED],
+        cwd=tmp_path, env=environment, capture_output=True, text=True, check=False,
+    )
+    seen = [json.loads(x[5:]) for x in ran.stdout.splitlines() if x.startswith("SEEN ")]
+    assert len(seen) == 2, ran.stdout + ran.stderr
+    for not_shared, slots in seen:
+        assert not_shared is None
+        assert {"file:data.txt", "file:conftest.py", "env:SAMPLE_NAME", "env:PYTEST_ADDOPTS"} <= set(slots)
+
+
 # §5 added override or shadowing definition
 def test_an_added_override_changes_a_name_the_answer_consumed(watched: Watched, root: Path) -> None:
     """A new definition that shadows a consumed one changes the module without its function bodies."""

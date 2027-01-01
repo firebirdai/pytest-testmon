@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from testtorrent import _native, parent, terminal
+from testtorrent import _native, observe, parent, terminal
 from testtorrent.parent import Trouble
 from testtorrent.settings import OPTION, Settings, Unset, read
 from testtorrent.sides import Collected, Phase, Ran
@@ -37,6 +37,13 @@ def refuse(config: pytest.Config) -> int | None:
         print(terminal.unset(str(unset)))
         return pytest.ExitCode.USAGE_ERROR
     return None
+
+
+def begin(config: pytest.Config) -> observe.Start | None:
+    """Watch from before the first conftest is imported."""
+    if not getattr(config.known_args_namespace, "testtorrent", False):
+        return None
+    return observe.begin(config.rootpath, _native.consumed)
 
 
 def takes_over(session: pytest.Session) -> bool:
