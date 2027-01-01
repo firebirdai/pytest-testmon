@@ -122,10 +122,10 @@ class Prover:
             refusal = "coverage did not measure the whole run"
         if not refusal and status not in (0, 1, 5):
             refusal = f"pytest exited {status}"
-        # A Python file testmon gives blocks for is held by those, not by its content.
+        # A Python file testmon gives blocks for is held by those, unless something also read it as data.
         traced = [
             e for e in consumption.consumed
-            if not (e["kind"] == "read" and e["path"] in measured - whole)
+            if not (e["kind"] == "read" and e["path"] in measured - whole - consumption.data)
         ]
         answers: Reply = {}
         for test in tests:

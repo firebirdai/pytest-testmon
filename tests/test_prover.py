@@ -266,3 +266,39 @@ def test_blocks_answers_any_file_and_never_raises(root: Path, start: Callable[..
     for name in names[:-2]:
         assert files[name] == [{"kind": "read", "path": name}], name
     assert send("blocks", files=["app.py"])["files"]["app.py"][0]["kind"] == "block"
+
+
+@pytest.mark.parametrize(
+    "reading",
+    [
+        "open('lib.py').read()",
+        "ast.parse(pathlib.Path('lib.py').read_text())",
+        "os.close(os.open('lib.py', os.O_RDONLY))",
+        "inspect.getsource(lib)",
+        "linecache.getlines(lib.__file__)",
+    ],
+)
+def test_a_file_read_as_data_is_held_whole(root: Path, start: Callable[..., Send], reading: str) -> None:
+    (root / "lib.py").write_text(_LIB)
+    (root / "test_read.py").write_text(
+        "import ast, inspect, linecache, os, pathlib\nimport lib\n\n"
+        "def test_runs():\n    assert lib.first() == 1\n\n"
+        f"def test_reads():\n    {reading}\n"
+    )
+    send = start()
+    for asked in (("test_runs", "test_reads"), ("test_reads",)):
+        answer = _piece(send, "test_read.py", *asked)["test_reads"]
+        assert answer["outcome"] == "pass", answer
+        kinds = {e["kind"] for e in answer["consumed"] if e.get("path") == "lib.py"}
+        assert "read" in kinds, (asked, kinds)
+
+
+def test_a_file_only_imported_is_held_by_blocks(root: Path, start: Callable[..., Send]) -> None:
+    (root / "lib.py").write_text(_LIB)
+    (root / "test_only.py").write_text(
+        "import lib\n\ndef test_runs():\n    assert lib.first() == 1\n\ndef test_wrong():\n    assert lib.second() == 0\n"
+    )
+    send = start()
+    for answer in _piece(send, "test_only.py").values():
+        read = {e["path"] for e in answer["consumed"] if e["kind"] == "read"}
+        assert not read & {"lib.py", "test_only.py"}, read

@@ -5,7 +5,7 @@ import os
 import site
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from testtorrent.consumed import from_trace
@@ -81,7 +81,12 @@ class _Watch:
             return Consumption(not_shared=read.not_shared)
         if self._changed(read.slots):
             return Consumption(not_shared="a file changed while the question ran")
-        return self._consumption(read.slots, list(read.installed), seen)
+        # A read no tool accounts for is data, whoever made it: native code raises no audit event.
+        root = str(self.root)
+        data = {name for name, count in read.opens.items() if count > seen.tool_opens[f"{root}/{name}"]}
+        data |= {path[len(root) + 1 :] for path in seen.data if path.startswith(root + "/")}
+        consumption = self._consumption(read.slots, list(read.installed), seen)
+        return replace(consumption, data=frozenset(data))
 
     def _changed(self, slots: dict[str, bool]) -> bool:
         """Whether a consumed file's content is no longer what the question may have read."""

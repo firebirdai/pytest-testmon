@@ -3,6 +3,7 @@
 import os
 import re
 import stat as modes
+from collections import Counter
 from dataclasses import dataclass, field
 
 _PROBES = (".git", ".git/pyvenv.cfg", ".git/conda-meta/history")
@@ -13,6 +14,7 @@ _CHANGE = ("unlink", "unlinkat", "rmdir", "chmod", "fchmodat", "chown", "fchowna
 # These learn only whether a name is there.
 _EXISTS = ("stat", "lstat", "newfstatat", "fstatat64", "statx", "access", "faccessat", "faccessat2")
 _STRING = re.compile(r'"((?:[^"\\]|\\.)*)"(\.\.\.)?')
+_NOT_A_READ = re.compile("O_WRONLY|O_PATH|O_DIRECTORY")
 _ANNOTATION = re.compile(r"<(/[^>]*)>")
 _ESCAPE = re.compile(rb"\\([0-7]{1,3}|.)")
 _LETTERS = {b"n": b"\n", b"t": b"\t", b"r": b"\r", b"v": b"\x0b", b"f": b"\x0c"}
@@ -28,6 +30,8 @@ class Read:
 
     slots: dict[str, bool] = field(default_factory=dict)
     installed: dict[str, None] = field(default_factory=dict)
+    # How often each file of the root was opened for reading.
+    opens: Counter[str] = field(default_factory=Counter)
     not_shared: str | None = None
 
 
@@ -140,6 +144,10 @@ class _Reading:
         # SHORTCUT: a write-only create or append reads nothing; the old size `tell()` gives goes unseen.
         if not failed and name.startswith("open") and "O_WRONLY|O_CREAT" in flags:
             return
+        if not failed and name.startswith("open") and not _NOT_A_READ.search(flags):
+            relative = _under(path, self.root)
+            if relative is not None and path not in self.created:
+                self.read_.opens[relative] += 1
         self.read(path, absent, name in _EXISTS)
 
     def quoted(self, args: str) -> tuple[str, int, int] | None:
