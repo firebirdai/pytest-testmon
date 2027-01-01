@@ -535,11 +535,15 @@ def test_one_files_run_costs_at_most_twice_plain_pytest(root: Path, start: Calla
 
     send = start()
     tests = send("collect", file="test_heavy.py")["tests"]
+
+    def prove() -> tuple[float, dict[str, Any]]:
+        started = time.monotonic()
+        reply = send("ask_piece", piece="test_heavy.py", asks=[{"id": t, "test": t} for t in tests])
+        return time.monotonic() - started, reply
+
     plain()  # warm the page cache for both sides
-    alone = plain()
-    started = time.monotonic()
-    reply = send("ask_piece", piece="test_heavy.py", asks=[{"id": t, "test": t} for t in tests])
-    watched = time.monotonic() - started
+    alone = min(plain(), plain())
+    watched, reply = min(prove(), prove(), key=lambda run: run[0])
     assert {a["outcome"] for a in reply["answers"]} == {"pass"} and not reply["answers"][0].get("not_shared")
     assert watched <= 2 * alone, f"{watched:.2f}s against {alone:.2f}s of plain pytest"
 

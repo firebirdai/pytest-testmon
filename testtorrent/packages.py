@@ -15,7 +15,7 @@ def site_directories() -> tuple[str, ...]:
 
 
 @lru_cache(maxsize=1)
-def _owners() -> dict[str, str]:
+def owners() -> dict[str, str]:
     """File or directory to distribution; grows with what is installed."""
     owners: dict[str, str] = {}
     for distribution in importlib.metadata.distributions():
@@ -45,7 +45,7 @@ def package_slots(installed: list[str]) -> list[str] | None:
         if "__pycache__" in path and path.endswith(".pyc"):
             cached = Path(path)
             path = str(cached.parent.parent / f"{cached.name.split('.')[0]}.py")
-        owner = _owners().get(path)
+        owner = owners().get(path)
         if owner is not None:
             names.add(owner)
         elif not os.path.exists(path):

@@ -23,6 +23,14 @@ _OPTIONS = "command-line options"
 Reply = dict[str, Any]
 
 
+def _warm() -> None:
+    """Load the prover's own tools once: every question's process starts with them, and their versions are
+    in every answer. Nothing of the project is imported."""
+    from testtorrent import blocks, packages, run  # noqa: F401 (imported for the children)
+
+    packages.owners()
+
+
 @dataclass
 class _Ran:
     """Holds one watched run: its plugin, its exit and each asked test's consumed entries."""
@@ -43,6 +51,7 @@ class Prover:
         # No kind of consumed entry names an option, so an answer under one is not shared.
         flagged = options or sys.flags.optimize or sys.warnoptions
         self._refusal = self._unavailable or (_OPTIONS if flagged else None)
+        _warm()
 
     def ready(self) -> Reply:
         sharing = self._unavailable or True
