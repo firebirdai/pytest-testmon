@@ -45,8 +45,14 @@ def test_hearing_is_one_stream_and_nothing_arrives_when_nothing_is_answered(
     open_world: Callable[[int], World],
 ) -> None:
     """Hearing is one stream and nothing arrives when nothing is answered."""
-    feed = follow(open_world(1))
-    assert (feed.heard(), feed.heard()) == (Heard(), Heard())
+    world = open_world(1)
+    feed = follow(world)
+    paths: list[str] = []
+    world.client.get_httpx_client().event_hooks["request"].append(
+        lambda r: paths.append(r.url.path)
+    )
+    assert (feed.heard(), feed.heard(), feed.heard()) == (Heard(), Heard(), Heard())
+    assert [p.rsplit("/", 1)[-1] for p in paths] == ["events"]
 
 
 # §2 rules
@@ -94,3 +100,30 @@ def test_the_feed_ends_when_the_run_completes_or_is_released(
     feed = follow(world)
     Runs(world.client, "tests", "").release(world.run)
     assert feed.heard().ended
+
+
+# §4 verbs
+def test_what_is_answered_after_the_stream_opened_arrives_on_that_stream(
+    open_world: Callable[[int], World],
+) -> None:
+    """What is answered after the stream opened arrives on that stream."""
+    world = open_world(2)
+    feed = follow(world)
+    assert feed.heard() == Heard()
+    sent: list[str] = []
+    other = peer(world)
+    world.client.get_httpx_client().event_hooks["request"].append(
+        lambda r: sent.append(r.url.path.rsplit("/", 1)[-1])
+    )
+    reporter = Reporter(world.client, other, world.name)
+    items = [(str(uuid.uuid4()), q) for q in world.questions]
+    consumed = ({"slot": world.slot, "digest": world.digest},)
+    for started in Runs(world.client, "tests", "").start(other, 1, items):
+        reporter.land(Answer(started.question, "pass", Consumption(consumed)), started)
+    heard: set[str] = set()
+    for _ in range(20):
+        heard |= set(feed.heard().answered)
+        if heard == set(world.questions):
+            break
+    assert heard == set(world.questions)
+    assert "events" not in sent
