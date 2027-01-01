@@ -17,6 +17,9 @@ _TOOLS = (3, 4)
 # Below 3.12 there is no sys.monitoring: no function is named, so a file is consumed whole.
 PRECISE = sys.version_info >= (3, 12)
 _THREAD = threading.Thread._bootstrap_inner.__code__
+# Asked about by a forked process that reads the environment, so that the file trace says so.
+FORKED = "/testtorrent-environment-read-by-a-forked-process"
+_STATS = (os.stat, os.lstat)
 # Frames whose read of a source file is an import, not a read of its text.
 _IMPORTERS = ("importlib._bootstrap_external>", "_pytest/assertion/rewrite.py")
 
@@ -47,6 +50,7 @@ class Monitor:
         self.prefix = f"{root}{os.sep}"
         self.sites = tuple(sites)
         self.seen = Seen()
+        self.process = os.getpid()
 
     @staticmethod
     def start(root: Path, sites: Sequence[str]) -> "Monitor | None":
@@ -67,7 +71,8 @@ class Monitor:
             monitoring = sys.monitoring
             monitoring.use_tool_id(tool, "testtorrent")
             monitoring.register_callback(tool, monitoring.events.PY_START, monitor._started)
-            monitoring.set_events(tool, monitoring.events.PY_START)
+            monitoring.register_callback(tool, monitoring.events.CALL, monitor._called)
+            monitoring.set_events(tool, monitoring.events.PY_START | monitoring.events.CALL)
             monitoring.restart_events()
         else:
             # Filling an empty slot, emptied again by `stop`.
@@ -82,6 +87,7 @@ class Monitor:
             monitoring = sys.monitoring
             monitoring.set_events(self.tool, 0)
             monitoring.register_callback(self.tool, monitoring.events.PY_START, None)
+            monitoring.register_callback(self.tool, monitoring.events.CALL, None)
             monitoring.free_tool_id(self.tool)
         else:
             if sys.getprofile() != self._profiled or threading.getprofile() != self._profiled:
@@ -95,12 +101,27 @@ class Monitor:
             self._environment(frame.f_code, frame)
 
     def _environment(self, code: CodeType, frame: FrameType) -> None:
+        if os.getpid() != self.process:
+            try:
+                os.stat(FORKED)
+            except OSError:
+                pass
         if code in _LIST:
             self.seen.whole_environment = True
             return
         key = frame.f_locals.get("key")
         if isinstance(key, str | bytes) and os.fsdecode(key) not in _OWN:
             self.seen.environment.add(os.fsdecode(key))
+
+    def _called(self, code: CodeType, offset: int, function: object, argument: object) -> object:
+        """A `stat` of a project source by the question's own code reads that whole file."""
+        if not any(function is stat for stat in _STATS):
+            return sys.monitoring.DISABLE
+        if isinstance(argument, str | os.PathLike):
+            path = os.path.abspath(os.fsdecode(argument))
+            if path.endswith(".py") and not _importing():
+                self.seen.read.add(path)
+        return None
 
     def _started(self, code: CodeType, offset: int) -> object:
         if code is _ASK or code in _LIST:

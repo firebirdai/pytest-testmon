@@ -2,6 +2,7 @@
 
 import builtins
 import importlib
+import json
 import os
 import pickle
 import socket
@@ -43,11 +44,13 @@ def watched(root: Path) -> Watched:
     """Watch a body in a forked child, as a call is watched."""
 
     def run(
-        body: Callable[[], object], inherited: Consumption = _NOTHING
+        body: Callable[[], object],
+        inherited: Consumption = _NOTHING,
+        startup: Consumption | None = None,
     ) -> Consumption:
         from testtorrent import _native
 
-        observer = Observer(root, _native.consumed)
+        observer = Observer(root, _native.consumed, startup)
         with tempfile.TemporaryFile() as left:
             child = os.fork()
             if child == 0:
@@ -392,7 +395,7 @@ def test_a_child_s_consumed_is_what_it_inherited_from_its_holders_plus_what_it_r
     loaded = types.ModuleType("loaded")
     loaded.__file__ = str(root / "loaded.py")
     monkeypatch.setitem(sys.modules, "loaded", loaded)
-    slots = _slots(watched((root / "data.txt").read_text, inherited))
+    slots = _slots(watched((root / "data.txt").read_text, inherited, startup=Consumption()))
     assert {
         "file:held.py",
         "file:data.txt",
@@ -410,10 +413,19 @@ def test_a_stat_of_a_file_s_size_consumes_that_file_s_content_b6(
 
 
 # DECISIONS 4
-def test_a_local_database_is_shared_only_if_the_run_started_it() -> None:
+def test_a_local_database_is_shared_only_if_the_run_started_it(watched: Watched, tmp_path: Path) -> None:
     """A local database is shared only if the run started it."""
-    # Fails: nothing marks a service as started by the run; any connection is not shared.
-    pytest.fail("no unit says which services the run started")
+    address = str(tmp_path / "database.sock")
+    # No unit marks a service as started by the run, so no connection is ever shared.
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(address)
+        listener.listen()
+
+        def body() -> None:
+            with socket.socket(socket.AF_UNIX) as connection:
+                connection.connect(address)
+
+        assert watched(body).not_shared == "service"
 
 
 # §5 row
@@ -507,3 +519,175 @@ def test_a_replaced_profiler_below_python_3_12_means_the_answer_is_not_shared(wa
         assert "env:SAMPLE_NAME" in _slots(ran)
     else:
         assert ran.not_shared
+
+
+# §5 row: network or a service
+def test_a_service_looked_for_and_absent_is_not_shared(watched: Watched, tmp_path: Path) -> None:
+    """A connection to a service that is not there was still looked for."""
+
+    def body() -> None:
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.connect_ex(str(tmp_path / "absent.sock"))
+
+    assert watched(body).not_shared == "service"
+
+
+# §5 row: network
+def test_a_datagram_sent_without_a_connection_is_not_shared(watched: Watched) -> None:
+    """A datagram reaches the network without a connect."""
+
+    def body() -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            sender.sendto(b"x", ("127.0.0.1", 9))
+
+    assert watched(body).not_shared == "network"
+
+
+# §5 another question's answer
+@pytest.mark.parametrize("held", [True, False])
+def test_reading_what_another_test_left_in_pytest_s_cache_is_not_shared(
+    watched: Watched, root: Path, held: bool
+) -> None:
+    """No call hands over the id of an answer, so a read of pytest's cache is not shared."""
+    value = root / ".pytest_cache" / "v" / "suite" / "value"
+    if held:
+        value.parent.mkdir(parents=True)
+        value.write_text("1")
+    assert watched(lambda: value.exists() and value.read_text()).not_shared == "another question's answer"
+
+
+# §5 one rule
+def test_a_file_changed_while_the_question_ran_is_not_shared(watched: Watched, root: Path) -> None:
+    """A file opened for update no longer has the content the question read."""
+
+    def body() -> None:
+        with open(root / "data.txt", "a+") as handle:
+            handle.seek(0)
+            handle.read()
+            handle.write("more")
+
+    assert watched(body).not_shared == "a file changed while the question ran"
+
+
+# §5 package version; B8
+def test_every_answer_consumes_the_listing_of_the_package_directories(watched: Watched) -> None:
+    """pytest lists them before any watch, so a changed transitive package asks every question."""
+    slots = _slots(watched(lambda: None))
+    assert {f"listing:{site}" for site in site_directories() if os.path.isdir(site)} <= slots.keys()
+
+
+# §5 one rule
+def test_project_code_loaded_before_an_unwatched_start_is_not_shared(
+    watched: Watched, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What that import read was seen by nobody."""
+    (root / "loaded.py").write_text("")
+    loaded = types.ModuleType("loaded")
+    loaded.__file__ = str(root / "loaded.py")
+    monkeypatch.setitem(sys.modules, "loaded", loaded)
+    assert watched(lambda: None).not_shared == "project code loaded before the watch"
+
+
+# §5 added override or shadowing definition
+def test_an_added_override_changes_a_name_the_answer_consumed(watched: Watched, root: Path) -> None:
+    """A new definition that shadows a consumed one changes the module without its function bodies."""
+    source = root / "sample_module.py"
+    source.write_text("class Base:\n    def f(self):\n        return 1\n\n\nclass Sub(Base):\n    pass\n")
+
+    def body() -> None:
+        import sample_module
+
+        sample_module.Sub().f()
+
+    module = "python-function:sample_module.py:<module>" if PRECISE else "file:sample_module.py"
+    before = _slots(watched(body))[module]
+    source.write_text(source.read_text().replace("    pass\n", "    def f(self):\n        return 2\n"))
+    assert _slots(watched(body))[module] != before
+
+
+# §5 thread-pool and package-data reads
+def test_reads_by_a_thread_pool_and_by_pkgutil_are_consumed(watched: Watched, root: Path) -> None:
+    """The file trace sees a read whoever asked for it."""
+    (root / "package").mkdir()
+    (root / "package" / "__init__.py").write_text("")
+    (root / "package" / "resource").write_text("r")
+
+    def body() -> None:
+        import pkgutil
+        from concurrent.futures import ThreadPoolExecutor
+
+        # By default it asks how many processors there are, which no fact names.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit((root / "data.txt").read_text).result()
+        pkgutil.get_data("package", "resource")
+
+    assert {"file:data.txt", "file:package/resource"} <= _slots(watched(body)).keys()
+
+
+# §5 stat of an imported module
+@pytest.mark.parametrize("ask", [os.path.getsize, os.stat, lambda p: Path(p).stat()])
+def test_a_stat_of_a_module_the_question_imported_consumes_the_whole_file(
+    watched: Watched, root: Path, ask: Callable[[str], object]
+) -> None:
+    """Its size is content that no part stands for."""
+
+    def body() -> None:
+        _import_and_run()
+        ask(str(root / "sample_module.py"))
+
+    assert _slots(watched(body))["file:sample_module.py"]
+
+
+# §5 environment
+@pytest.mark.parametrize(
+    "ask",
+    [lambda: os.environ.pop("SAMPLE_NAME", None), lambda: os.environ != {}, lambda: os.environ.copy()],
+)
+def test_pop_and_comparison_of_the_environment_are_observed_or_not_shared(
+    watched: Watched, ask: Callable[[], object]
+) -> None:
+    """One name is consumed by its name; the whole environment is not shared."""
+    ran = watched(ask)
+    if ran.not_shared is None:
+        assert "env:SAMPLE_NAME" in _slots(ran)
+    else:
+        assert ran.not_shared == "whole environment listed"
+
+
+# §5 background imports
+def test_what_a_background_thread_imports_and_reads_is_consumed(watched: Watched) -> None:
+    """A finished thread's reads belong to the question that started it."""
+
+    def body() -> None:
+        thread = threading.Thread(target=_import_and_run)
+        thread.start()
+        thread.join()
+
+    slots = _slots(watched(body))
+    assert ("python-function:sample_module.py:ran" if PRECISE else "file:sample_module.py") in slots
+
+
+# §5 environment read by a child
+def test_an_environment_name_read_by_a_forked_process_is_not_shared(watched: Watched) -> None:
+    """What a child process asks for stays in its memory, so nobody saw the names."""
+
+    def body() -> None:
+        child = os.fork()
+        if child == 0:
+            os.environ.get("SAMPLE_NAME")
+            os._exit(0)
+        os.waitpid(child, 0)
+
+    assert watched(body).not_shared == "environment read by a forked process"
+
+
+# §5 row: file content
+def test_a_file_only_appended_to_is_not_consumed_and_one_read_after_is(watched: Watched, root: Path) -> None:
+    """Writing to a file reads nothing of it."""
+
+    def append() -> None:
+        with open(root / "data.txt", "a") as handle:
+            handle.write("more")
+
+    assert "file:data.txt" not in _slots(watched(append))
+    assert watched(lambda: (append(), (root / "data.txt").read_text())).not_shared

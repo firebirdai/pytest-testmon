@@ -63,7 +63,12 @@ const Reading = struct {
         }
         if (std.mem.eql(u8, name, "connect")) {
             if (std.mem.indexOf(u8, args, "AF_INET") != null) self.refuse("network");
-            if (!failed and std.mem.indexOf(u8, args, "AF_UNIX") != null) self.refuse("service");
+            // A service that was not there was still looked for; the C library asks nscd by itself.
+            if (std.mem.indexOf(u8, args, "AF_UNIX") != null and std.mem.indexOf(u8, args, "/nscd/socket") == null) self.refuse("service");
+            return;
+        }
+        if (is(name, &.{ "sendto", "sendmsg", "sendmmsg" })) {
+            if (std.mem.indexOf(u8, args, "sa_family=AF_INET") != null) self.refuse("network");
             return;
         }
         if (std.mem.eql(u8, name, "getdents64")) {
@@ -77,11 +82,11 @@ const Reading = struct {
         }
 
         const first = try self.quoted(args) orelse return;
-        // An empty path asks about the descriptor itself: a pipe or a socket has no name.
-        if (first.text.len == 0 and annotated(args[0..first.at]) == null) return;
-        // A descriptor of a deleted file has no name; whatever opened it by name was traced.
-        if (first.text.len == 0 and std.mem.indexOf(u8, args[0..first.at], "(deleted)") != null) return;
+        // What a descriptor says about itself: whatever opened it by name was traced.
+        if (first.text.len == 0) return;
         const path = try self.resolve(args[0..first.at], first.text);
+        // What one test leaves in pytest's cache for another is that test's answer, which no fact names.
+        if (std.mem.indexOf(u8, path, "/.pytest_cache/v/") != null) return self.refuse("another question's answer");
         if (is(name, &.{ "mkdir", "mkdirat", "mknod", "mknodat" })) {
             if (!failed) try self.created.put(self.arena, path, {});
             return;
@@ -102,6 +107,8 @@ const Reading = struct {
             }
         }
         if (failed and !absent) return;
+        // SHORTCUT: a write-only create or append reads nothing; the old size `tell()` gives goes unseen.
+        if (!failed and std.mem.startsWith(u8, name, "open") and std.mem.indexOf(u8, args[first.end..], "O_WRONLY|O_CREAT") != null) return;
         try self.read(path, absent);
     }
 
