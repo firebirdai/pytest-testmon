@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -302,3 +303,31 @@ def test_a_file_only_imported_is_held_by_blocks(root: Path, start: Callable[...,
     for answer in _piece(send, "test_only.py").values():
         read = {e["path"] for e in answer["consumed"] if e["kind"] == "read"}
         assert not read & {"lib.py", "test_only.py"}, read
+
+
+def _bind(send: Send, slot: str) -> bytes | None:
+    value = send("bind", id=slot, slot=slot)["value"]
+    return None if value is None else base64.b64decode(value)
+
+
+def test_every_answer_consumes_the_prover_and_protocol_versions(root: Path, tmp_path: Path) -> None:
+    source = Path(__file__).resolve().parents[1] / "testtorrent"
+    copy = tmp_path / "other" / "testtorrent"
+    shutil.copytree(source, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    with (copy / "consumed.py").open("a") as edited:
+        edited.write("\n# a fix to what is observed\n")
+    slots = ["package:testtorrent", "package:testtorrent-protocol"]
+    values = []
+    for path in (source.parent, copy.parent):
+        requests = [{"type": "hello", "protocol": 1, "root": str(root)}]
+        requests += [{"type": "bind", "id": s, "slot": s} for s in slots]
+        replies = subprocess.run(
+            [sys.executable, "-m", "testtorrent.prover"],
+            input="".join(json.dumps(r) + "\n" for r in requests),
+            capture_output=True, text=True, check=True, cwd=path,
+            env={**os.environ, "PYTHONPATH": str(path)},
+        ).stdout.splitlines()
+        ready, *bound = map(json.loads, replies)
+        assert set(slots) <= set(ready["always"]), ready
+        values.append([b["value"] for b in bound])
+    assert values[0][0] != values[1][0] and values[0][1] == values[1][1] and all(values[0])
