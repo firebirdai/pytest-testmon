@@ -64,10 +64,9 @@ class Prover:
         answers = [{"id": a["id"], **answered["tests"][a["test"]]} for a in asks]
         return {"type": "answers", "piece": piece, "answers": answers, "unasked": answered["unasked"]}
 
-    def collect(self, file: str, consumed: bool = False) -> Reply:
-        """The tests of a file; asked for `consumed`, also what the list of them depends on."""
-        work = self._watched if consumed else self._collect
-        found = self._forked(lambda: work(file))
+    def collect(self, file: str) -> Reply:
+        """The tests of a file, and what the list of them depends on or why that is not shared."""
+        found = self._forked(lambda: self._watched(file))
         if "died" in found:
             found = {"tests": [], "error": found["died"]}
         return {"type": "collected", "file": file, **found}
@@ -86,15 +85,6 @@ class Prover:
         import pytest  # imported in the forked child, under its watch
 
         return int(pytest.main([*fixed, *extra, *self._options, str(self._root / file)], plugins=[run]))
-
-    def _collect(self, file: str) -> Reply:
-        from testtorrent.run import Run
-
-        run = Run(None, None)
-        status = self._pytest(file, run, "--collect-only")
-        if run.failures or status not in (0, 5):
-            return {"tests": [], "error": "\n".join(run.failures) or f"pytest exited {status}"}
-        return {"tests": run.collected}
 
     def _blocks(self, files: list[str]) -> Reply:
         from testtorrent.blocks import checksums
@@ -265,7 +255,7 @@ def _reply(prover: Prover, root: Path, kind: str, request: Mapping[str, Any]) ->
         case "ask_piece":
             return prover.ask_piece(request["piece"], request["asks"])
         case "collect":
-            return prover.collect(request["file"], request.get("consumed", False))
+            return prover.collect(request["file"])
         case "blocks":
             return prover.blocks(request["files"])
         case "bind":

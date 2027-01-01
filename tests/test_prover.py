@@ -557,15 +557,14 @@ def test_collect_reports_what_the_list_of_tests_consumed(root: Path, start: Call
         "def test_row(row):\n    pass\n"
     )
     send = start()
-    reply = send("collect", file="test_list.py", consumed=True)
+    reply = send("collect", file="test_list.py")
     assert len(reply["tests"]) == 4 and not reply.get("not_shared"), reply
     assert _blocks(reply, "cases.py") and _blocks(reply, "conftest.py") and _blocks(reply, "test_list.py"), reply
     assert _covered(reply, "read", "cases.txt"), reply
     assert set(send("hello", protocol=1, root=str(root))["always"]) <= {f"{e['kind']}:{e.get('name')}" for e in reply["consumed"]}
-    assert set(send("collect", file="test_list.py")) == {"type", "file", "tests"}
 
 
 def test_a_collection_that_was_not_watched_through_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
     (root / "test_child.py").write_text("import subprocess\nsubprocess.run(['true'])\ndef test_child():\n    pass\n")
-    reply = start()("collect", file="test_child.py", consumed=True)
+    reply = start()("collect", file="test_child.py")
     assert reply["not_shared"] and "consumed" not in reply and reply["tests"], reply
