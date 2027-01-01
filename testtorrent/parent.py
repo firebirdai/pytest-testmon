@@ -3,6 +3,7 @@
 import os
 import pickle
 import signal
+import sys
 import tempfile
 from collections import Counter
 from collections.abc import Sequence
@@ -132,6 +133,7 @@ def _swarm(
     try:
         for peer in range(1, peers + 1):
             leaving = tempfile.TemporaryFile()
+            sys.stdout.flush()
             pid = os.fork()
             if pid == 0:
                 _child(session, opened, leaving)
@@ -158,6 +160,7 @@ def _child(session: Session, opened: Opened, leaving: IO[bytes]) -> None:
             result = Trouble("", _reason(error))
         pickle.dump(result, leaving)
         leaving.flush()
+        sys.stdout.flush()
     finally:
         os._exit(status)
 

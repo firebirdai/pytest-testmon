@@ -53,3 +53,7 @@ def another_runner() -> str:
 
 def unset(variable: str) -> str:
     return f"testtorrent: {variable} is unset"
+
+
+def not_sharing(mode: str) -> str:
+    return f"testtorrent: --{mode} shares nothing and sends nothing"
