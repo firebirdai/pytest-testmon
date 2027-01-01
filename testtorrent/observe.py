@@ -20,8 +20,9 @@ CONFIGURATION = ("pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "py
 class Observer:
     """Holds the root."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, omitted: tuple[str, ...]) -> None:
         self._root = root.resolve()
+        self._omitted = omitted
 
     def watch(self) -> "_Watch":
         """Watch this process until closed; one watch at a time in a process."""
@@ -35,7 +36,7 @@ class Observer:
             # Looked for under the trace, so each is consumed whole, or as absent.
             for name in CONFIGURATION:
                 _touch(str(self._root / name))
-        return _Watch(self._root, before, started, tracer, Monitor.start(), early)
+        return _Watch(self._root, self._omitted, before, started, tracer, Monitor.start(), early)
 
 
 @dataclass
@@ -43,6 +44,7 @@ class _Watch:
     """Holds one question's inherited and seen names."""
 
     root: Path
+    omitted: tuple[str, ...]
     before: bool
     started: int
     tracer: Tracer | str
@@ -61,7 +63,7 @@ class _Watch:
             if trace is None:
                 return Consumption(not_shared="the file trace stopped early")
             imports = frozenset(os.path.abspath(entry) for entry in sys.path)
-            read = from_trace(str(self.root), trace.read_text(errors="replace"), imports)
+            read = from_trace(str(self.root), trace.read_text(errors="replace"), imports, self.omitted)
         finally:
             self.tracer.discard()
         if read.not_shared:

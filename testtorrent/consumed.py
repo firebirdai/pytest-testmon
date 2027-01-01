@@ -64,8 +64,10 @@ def _unescape(text: str) -> str:
 class _Reading:
     """The names one question touched inside the root."""
 
-    def __init__(self, root: str, imports: frozenset[str]) -> None:
+    def __init__(self, root: str, imports: frozenset[str], omitted: tuple[str, ...]) -> None:
         self.root = root
+        # Directories of the tree that are the environment: interpreters and installed packages.
+        self.omitted = omitted
         # Directories imports search: a new file there changes what a name means.
         self.imports = imports
         self.read_ = Read()
@@ -166,7 +168,7 @@ class _Reading:
             return
         if not failed and name.startswith("open") and not _NOT_A_READ.search(flags):
             relative = _under(path, self.root)
-            if relative is not None and path not in self.created and not _installed(relative):
+            if relative is not None and path not in self.created and not environment(relative, self.omitted):
                 source = source_of(relative)
                 self.read_.opens[source] += 1
                 # A program whose import read the compiled file depends on the source it came from.
@@ -190,13 +192,13 @@ class _Reading:
     def writes(self, path: str) -> None:
         relative = _under(path, self.root)
         # No root holds `.git` or a cache directory, so there is nothing to say about them.
-        if relative and not (_installed(relative) or _cache(relative) or relative.split("/")[0] == ".git"):
+        if relative and not (environment(relative, self.omitted) or _cache(relative) or relative.split("/")[0] == ".git"):
             self.read_.wrote.add(relative)
 
     def read(self, path: str, absent: bool, exists: bool = False, listed: bool = False) -> None:
         relative = _under(path, self.root)
         # Outside the tree is the environment, which one value names; so are installed packages.
-        if relative is None or path in self.created or _installed(relative):
+        if relative is None or path in self.created or environment(relative, self.omitted):
             return
         if relative == ".git" or relative.startswith(".git/"):
             return
@@ -236,12 +238,15 @@ def _cache(relative: str) -> bool:
     return any(part in ("__pycache__", ".pytest_cache") for part in relative.split("/"))
 
 
-def _installed(relative: str) -> bool:
-    return any(part in ("site-packages", "dist-packages") for part in relative.split("/"))
+def environment(relative: str, omitted: tuple[str, ...]) -> bool:
+    """Whether a path of the tree is an installed package or part of an interpreter that lies in it."""
+    if any(part in ("site-packages", "dist-packages") for part in relative.split("/")):
+        return True
+    return any(relative == top or relative.startswith(f"{top}/") for top in omitted)
 
 
-def from_trace(root: str, trace: str, imports: frozenset[str]) -> Read:
-    reading = _Reading(root.rstrip("/"), imports)
+def from_trace(root: str, trace: str, imports: frozenset[str], omitted: tuple[str, ...]) -> Read:
+    reading = _Reading(root.rstrip("/"), imports, omitted)
     try:
         for text in trace.split("\n"):
             if text:

@@ -6,6 +6,7 @@ usage: python -m testtorrent.prover [--environment VALUE] [PYTEST OPTION ...]
 import base64
 import json
 import os
+import site
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from testtorrent import binds, trace
+from testtorrent.consumed import environment
 from testtorrent.observe import CONFIGURATION, Observer
 
 _OMIT = ["__pycache__", ".pytest_cache", ".git"]
@@ -47,13 +49,15 @@ class Prover:
         if self._options[:1] == ["--environment"]:
             supplied, self._options = "".join(self._options[1:2]), self._options[2:]
         self._environment = binds.environment(supplied, self._options)
+        # Interpreters and installed packages lying in the tree are the environment, not the tree.
+        self._omitted = _environment_directories(self._root)
         self._refusal = trace.unavailable() or (None if supplied else _NO_ENVIRONMENT)
         _warm()
 
     def ready(self) -> Reply:
         sharing = self._refusal or True
         always = list(binds.ALWAYS_BOUND)
-        return {"type": "ready", "protocol": binds.PROTOCOL, "sharing": sharing, "omit": _OMIT, "always": always}
+        return {"type": "ready", "protocol": binds.PROTOCOL, "sharing": sharing, "omit": [*_OMIT, *_omit_entries(self._root, self._omitted)], "always": always}
 
     def bind(self, slot: str) -> bytes | None:
         return binds.value(slot, self._environment)
@@ -227,7 +231,7 @@ class Prover:
 
     def _run(self, files: list[str], asked: set[str] | None, *extra: str) -> tuple[Any, int, Reply]:
         """One pytest session under the watch: its plugin, its exit and what it ran and read."""
-        watching = Observer(self._root).watch()
+        watching = Observer(self._root, self._omitted).watch()
         from testtorrent.blocks import Tracking  # under the watch, as pytest is
         from testtorrent.run import Run
 
@@ -235,6 +239,8 @@ class Prover:
         run = Run(tracking, asked)
         status = self._pytest(files, run, *extra)
         lines, shared = tracking.finish()
+        lines = {test: self._of_tree(found) for test, found in lines.items()}
+        shared = self._of_tree(shared)
         consumption = watching.close()
         # Whether the run is shared is decided first: a file is cut only for an answer that is.
         refusal = self._refusal or consumption.not_shared
@@ -258,6 +264,9 @@ class Prover:
             "started": consumption.started,
             "wrote": consumption.wrote,
         }
+
+    def _of_tree(self, measured: dict[str, set[int]]) -> dict[str, set[int]]:
+        return {path: lines for path, lines in measured.items() if not environment(path, self._omitted)}
 
     def _watched(self, files: list[str]) -> Reply:
         """The tests of each file, why a file has none, and what the session consumed."""
@@ -309,6 +318,32 @@ class Prover:
         if code or not data:
             return {"died": f"the question's process exited {code} before answering"}
         return json.loads(data)
+
+
+def _environment_directories(root: Path) -> tuple[str, ...]:
+    """The interpreter's prefixes and the package directories that lie in the tree, as paths from its top,
+    both as named and as resolved."""
+    named = [sys.prefix, sys.base_prefix, sys.exec_prefix, *site.getsitepackages(), site.getusersitepackages()]
+    found: set[str] = set()
+    for path in {form(p) for p in named for form in (os.path.abspath, os.path.realpath)}:
+        relative = os.path.relpath(path, root)
+        if relative != "." and relative.split(os.sep)[0] != "..":
+            found.add(Path(relative).as_posix())
+    # One inside another is said by the outer one.
+    return tuple(sorted(p for p in found if not any(p.startswith(f"{other}/") for other in found)))
+
+
+def _omit_entries(root: Path, omitted: tuple[str, ...]) -> list[str]:
+    """How `omit` says them: by name, which leaves out every entry so named, only when nothing else in
+    the tree has that name; else by path, `./` first."""
+    if not omitted:
+        return []
+    others: set[str] = set()
+    for directory, names, files in os.walk(root):
+        at = Path(directory).relative_to(root)
+        names[:] = [n for n in names if n not in _OMIT and (at / n).as_posix() not in omitted]
+        others.update(name for name in (*names, *files) if (at / name).as_posix() not in omitted)
+    return [top.split("/")[-1] if top.split("/")[-1] not in others else f"./{top}" for top in omitted]
 
 
 def test_files(root: Path) -> list[str]:

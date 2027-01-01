@@ -111,9 +111,9 @@ def _gathered(kind: str, readline: Callable[[], str]) -> dict[str, Any]:
 def start(root: Path) -> Iterator[Callable[..., Send]]:
     started: list[subprocess.Popen[str]] = []
 
-    def run(*options: str, path: str = "", environment: str = "image-1") -> Send:
+    def run(*options: str, path: str = "", environment: str = "image-1", python: str = sys.executable) -> Send:
         process = subprocess.Popen(
-            [sys.executable, "-m", "testtorrent.prover", *options],
+            [python, "-m", "testtorrent.prover", *options],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -134,6 +134,7 @@ def start(root: Path) -> Iterator[Callable[..., Send]]:
 
         ready = send("hello", protocol=1, root=str(root))
         assert ready["sharing"] is True or not environment, ready
+        send.ready = ready
         return send
 
     yield run
@@ -877,3 +878,38 @@ def test_an_edit_from_outside_during_the_run_is_not_shared(root: Path, start: Ca
     other.start()
     (answer,) = send("ask_piece", piece="test_slow.py", asks=[{"id": t, "test": t} for t in tests])["answers"]
     assert answer["not_shared"] == "a file changed while the question ran: data.txt", answer
+
+
+def _venv(root: Path) -> tuple[str, Path]:
+    """A virtual environment inside the tree with one installed package; it sees the tools of this one."""
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", "--system-site-packages", str(root / ".venv")], check=True
+    )
+    (site,) = (root / ".venv/lib").glob("python*/site-packages")
+    (site / "tt_pkg.py").write_text("def f():\n    return 1\n")
+    (site / "tt_pkg-1.0.dist-info").mkdir()
+    (site / "tt_pkg-1.0.dist-info/METADATA").write_text("Name: tt-pkg\nVersion: 1.0\n")
+    return str(root / ".venv/bin/python"), site
+
+
+def test_an_environment_inside_the_tree_is_not_part_of_it(root: Path, start: Callable[..., Send]) -> None:
+    python, site = _venv(root)
+    send = start(python=python)
+    assert ".venv" in send.ready["omit"], send.ready["omit"]
+    names = _shared(_answer(root, send, "import tt_pkg\nassert tt_pkg.f() == 1"))
+    assert not [n for _, n in names if ".venv" in n], names
+    slot = "env:TESTTORRENT_ENVIRONMENT"
+    before = _bind(send, slot)
+    (site / "tt_pkg-1.0.dist-info/METADATA").write_text("Name: tt-pkg\nVersion: 2.0\n")
+    assert _bind(start(python=python), slot) != before
+
+
+def test_an_environment_whose_name_the_tree_also_uses_is_omitted_by_path(
+    root: Path, start: Callable[..., Send]
+) -> None:
+    python, _ = _venv(root)
+    (root / "src/.venv").mkdir(parents=True)
+    (root / "src/.venv/data.txt").write_text("1")
+    send = start(python=python)
+    assert "./.venv" in send.ready["omit"] and ".venv" not in send.ready["omit"], send.ready["omit"]
+    assert ("read", "src/.venv/data.txt") in _shared(_answer(root, send, "open('src/.venv/data.txt').read()"))
