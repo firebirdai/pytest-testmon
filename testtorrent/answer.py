@@ -1,4 +1,8 @@
-"""A piece holder for each file and a child for each call; a process that ran a call never runs another."""
+"""A holder, a piece holder for each file and a child for each call.
+
+The holder has the session set-ups, a piece holder the import and the file-level ones.
+A process that ran a call never runs another.
+"""
 
 import os
 import pickle
@@ -8,11 +12,17 @@ from dataclasses import dataclass
 from typing import BinaryIO
 
 from testtorrent.observe import Observing
-from testtorrent.questions import Names, discovery, for_test, goals
-from testtorrent.sides import PytestSide, Ran
+from testtorrent.questions import Names, OfTest, discovery, for_test, goals
+from testtorrent.sides import HoldingSide, PytestSide, Ran
 from testtorrent.types import Answer, Consumption, Land, Outcome, Started
 
 type Announce = Callable[[Sequence[str]], list[Started]]
+
+
+@dataclass(frozen=True)
+class _Order:
+    file: str
+    wanted: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -20,11 +30,25 @@ class _Shown:
     ran: Ran
 
 
-type _Message = Answer | _Shown
+@dataclass(frozen=True)
+class _Done:
+    """One order is over; `code` is how its piece holder exited."""
+
+    code: int
+
+
+type _Message = Answer | _Shown | _Done
+
+
+@dataclass(frozen=True)
+class _Holder:
+    pid: int
+    orders: BinaryIO
+    replies: BinaryIO
 
 
 class Answerer:
-    """Holds its collaborators and what this process consumed before any piece: constant."""
+    """Holds its collaborators, what was consumed before any piece and one holder: constant."""
 
     def __init__(
         self,
@@ -39,34 +63,63 @@ class Answerer:
         self._name = name
         self._announce = announce
         self._inherited = inherited
+        self._holder: _Holder | None = None
 
     def piece(self, file: str, started: Sequence[Started], land: Land) -> None:
-        """Fork this file's piece holder and land each answer as it arrives."""
+        """Have the holder fork this file's piece holder and land each answer as it arrives."""
         wanted = {s.question: s for s in started}
-        read, sending = os.pipe()
-        holder = os.fork()
-        if holder == 0:
-            os.close(read)
-            self._hold(file, frozenset(wanted), os.fdopen(sending, "wb"))
-        os.close(sending)
-        try:
-            with os.fdopen(read, "rb") as messages:
-                for message in _Stream(messages):
-                    self._take(message, wanted, land)
-        finally:
-            _, status = os.waitpid(holder, 0)
-        code = os.waitstatus_to_exitcode(status)
+        holder = self._holder = self._holder or self._fork_holder()
+        _send(holder.orders, _Order(file, frozenset(wanted)))
+        code = None
+        for message in _Stream[_Message](holder.replies):
+            if isinstance(message, _Done):
+                code = message.code
+                break
+            self._take(message, wanted, land)
+        what = "the piece holder"
+        if code is None:
+            what, code = "the holder", self._reap(holder)
         if code:
             # Whatever never landed was not answered: say so, never pass.
             for question in list(wanted):
-                self._take(_died(question, "the piece holder", code), wanted, land)
+                self._take(_died(question, what, code), wanted, land)
 
     def close(self, land: Land) -> None:
-        """Nothing is left set up: every child tears down its own call before it exits."""
+        """The holder cleans up its session set-ups and exits."""
+        holder = self._holder
+        if holder is None:
+            return
+        holder.orders.close()
+        for message in _Stream[_Message](holder.replies):
+            self._take(message, {}, land)
+        code = self._reap(holder)
+        if code:
+            raise RuntimeError(f"the holder exited {code} while cleaning up")
+
+    def _fork_holder(self) -> _Holder:
+        orders, ordering = os.pipe()
+        replies, replying = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.close(ordering)
+            os.close(replies)
+            self._serve(os.fdopen(orders, "rb"), os.fdopen(replying, "wb"))
+        os.close(orders)
+        os.close(replying)
+        return _Holder(pid, os.fdopen(ordering, "wb"), os.fdopen(replies, "rb"))
+
+    def _reap(self, holder: _Holder) -> int:
+        self._holder = None
+        holder.orders.close()
+        holder.replies.close()
+        _, status = os.waitpid(holder.pid, 0)
+        return os.waitstatus_to_exitcode(status)
 
     def _take(self, message: _Message, wanted: dict[str, Started], land: Land) -> None:
         if isinstance(message, _Shown):
             self._pytest.show(message.ran)
+            return
+        if isinstance(message, _Done):
             return
         started = wanted.pop(message.question, None)
         if started is None:
@@ -76,30 +129,88 @@ class Answerer:
             started = self._announce([message.question])[0]
         land(message, started)
 
-    def _hold(self, file: str, wanted: frozenset[str], out: BinaryIO) -> None:
-        """The piece holder: import and collect once, watched, then one child per call."""
+    def _serve(self, orders: BinaryIO, out: BinaryIO) -> None:
+        """The holder: imports no test file; holds what session set-ups its calls require."""
         status = 1
         try:
-            watching = self._observer.watch(self._inherited)
-            collected = self._pytest.collect(file)
-            consumption = watching.close()
-            asked = discovery(self._name, file)
-            found = [for_test(self._name, file, test) for test in collected.tests]
-            if asked.id in wanted:
-                if collected.failure is None:
-                    outputs = {"goals": goals(self._name, found)}
-                    _send(out, Answer(asked.id, "pass", consumption, outputs))
-                else:
-                    failure = collected.failure
-                    _send(out, Answer(asked.id, "fail", consumption, report=failure))
-            for test, questions in zip(collected.tests, found, strict=True):
-                ids = (questions.setup.id, questions.call.id, questions.cleanup.id)
-                if wanted.intersection(ids[:2]):
-                    self._call(test, ids, wanted, consumption, out)
-            out.close()
+            held = self._inherited
+            have: set[str] = set()
+            for order in _Stream[_Order](orders):
+                code, needed = self._fork_piece(order, held, frozenset(have), out)
+                while needed and not code and isinstance(self._pytest, HoldingSide):
+                    watching = self._observer.watch(held)
+                    self._pytest.hold(needed)
+                    held = watching.close()
+                    have.update(needed)
+                    code, needed = self._fork_piece(order, held, frozenset(have), out)
+                _send(out, _Done(code))
+            if have and isinstance(self._pytest, HoldingSide):
+                _send(out, _Shown(self._pytest.release()))
             status = 0
         finally:
             os._exit(status)
+
+    def _fork_piece(
+        self, order: _Order, held: Consumption, have: frozenset[str], out: BinaryIO
+    ) -> tuple[int, tuple[str, ...]]:
+        """How the piece holder exited, and the session set-ups it needs held first."""
+        with tempfile.TemporaryFile() as needs:
+            child = os.fork()
+            if child == 0:
+                status = 1
+                try:
+                    needed = self._hold_piece(order, held, have, out)
+                    pickle.dump(needed, needs)
+                    needs.flush()
+                    status = 0
+                finally:
+                    os._exit(status)
+            _, status = os.waitpid(child, 0)
+            code = os.waitstatus_to_exitcode(status)
+            needs.seek(0)
+            needed = () if code else pickle.load(needs)  # from its own forked child
+        return code, needed
+
+    def _hold_piece(
+        self, order: _Order, held: Consumption, have: frozenset[str], out: BinaryIO
+    ) -> tuple[str, ...]:
+        """The piece holder: import and collect once, watched, then one child per call.
+
+        Returns session set-ups the holder lacks, having answered nothing.
+        """
+        watching = self._observer.watch(held)
+        collected = self._pytest.collect(order.file)
+        consumption = watching.close()
+        asked = discovery(self._name, order.file)
+        found = [for_test(self._name, order.file, test) for test in collected.tests]
+        calls: list[tuple[str, OfTest]] = [
+            (test, questions)
+            for test, questions in zip(collected.tests, found, strict=True)
+            if order.wanted.intersection((questions.setup.id, questions.call.id))
+        ]
+        tests = tuple(test for test, _ in calls)
+        side = self._pytest if isinstance(self._pytest, HoldingSide) else None
+        if side and tests:
+            needed = tuple(s for s in side.session_setups(tests) if s not in have)
+            if needed:
+                return needed
+        if asked.id in order.wanted:
+            if collected.failure is None:
+                outputs = {"goals": goals(self._name, found)}
+                _send(out, Answer(asked.id, "pass", consumption, outputs))
+            else:
+                failure = collected.failure
+                _send(out, Answer(asked.id, "fail", consumption, report=failure))
+        if side and tests:
+            watching = self._observer.watch(consumption)
+            side.hold_file(tests)
+            consumption = watching.close()
+        for test, questions in calls:
+            ids = (questions.setup.id, questions.call.id, questions.cleanup.id)
+            self._call(test, ids, order.wanted, consumption, out)
+        if side and tests:
+            _send(out, _Shown(side.release_file()))
+        return ()
 
     def _call(
         self,
@@ -169,23 +280,23 @@ def _died(question: str, what: str, code: int) -> Answer:
     return Answer(question, "fail", Consumption(not_shared=reason), report=reason)
 
 
-def _send(out: BinaryIO, message: _Message) -> None:
+def _send(out: BinaryIO, message: object) -> None:
     pickle.dump(message, out)
     out.flush()
 
 
-class _Stream:
-    """Messages from the piece holder until it closes the pipe."""
+class _Stream[T]:
+    """What the other end sent, until it closes the pipe."""
 
     def __init__(self, messages: BinaryIO) -> None:
         self._messages = messages
 
-    def __iter__(self) -> "_Stream":
+    def __iter__(self) -> "_Stream[T]":
         return self
 
-    def __next__(self) -> _Message:
+    def __next__(self) -> T:
         try:
-            message: _Message = pickle.load(self._messages)  # from its own forked child
+            message: T = pickle.load(self._messages)  # from the process it forked or was forked by
         except (EOFError, pickle.UnpicklingError):
             raise StopIteration from None
         return message

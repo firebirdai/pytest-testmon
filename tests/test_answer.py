@@ -15,6 +15,7 @@ import pytest
 
 from testtorrent import answer as answering
 from testtorrent.answer import Answerer
+from testtorrent.observe import Observer
 from testtorrent.questions import OfTest, discovery, for_test
 from testtorrent.sides import Collected, Phase, Ran
 from testtorrent.types import Answer, Consumption, Started
@@ -33,6 +34,10 @@ class _Side:
 
     log: Path
     tests: tuple[str, ...] = ("a", "b")
+    session: tuple[str, ...] = ()
+    in_file: str = ""
+    root: Path | None = None
+    patched: str = "original"
     failure: str | None = None
     setup: str = "passed"
     calls: int = 0
@@ -48,6 +53,8 @@ class _Side:
     def run(self, test: str) -> Ran:
         self.calls += 1
         self._note(f"run:{test}:{self.calls}")
+        self._note(f"saw:{self.patched}")
+        self.patched = f"by-{test}"
         phases = [Phase("setup", "failed" if self.setup == "failed" else "passed")]
         if self.setup == "passed":
             phases += [Phase("call", "passed"), Phase("teardown", "passed")]
@@ -55,6 +62,27 @@ class _Side:
 
     def show(self, ran: Ran) -> None:
         self._note("show")
+
+    def session_setups(self, tests: Sequence[str]) -> tuple[str, ...]:
+        return self.session
+
+    def hold(self, setups: Sequence[str]) -> None:
+        self._note(f"hold:{','.join(setups)}")
+        if self.root:
+            (self.root / "session.cfg").read_text()
+
+    def hold_file(self, tests: Sequence[str]) -> None:
+        if self.in_file:
+            self._note(f"hold_file:{self.in_file}")
+
+    def release_file(self) -> Ran:
+        if self.in_file:
+            self._note("release_file")
+        return Ran(())
+
+    def release(self) -> Ran:
+        self._note("release")
+        return Ran(())
 
     def lines(self) -> list[list[str]]:
         return [line.split() for line in self.log.read_text().splitlines()]
@@ -116,12 +144,20 @@ def _ran(run: _Run) -> list[list[str]]:
 
 
 # §2 answering
-def test_a_holder_has_the_session_set_ups_and_forks_a_piece_holder_for_one_file_with_its_import() -> (
-    None
-):
+def test_a_holder_has_the_session_set_ups_and_forks_a_piece_holder_for_one_file_with_its_import(
+    run: _Run,
+) -> None:
     """A holder has the session set-ups and forks a piece holder for one file with its import and file-level set-ups."""
-    # Fails: pytest's documented hooks set up fixtures per item, so each child sets up its own.
-    pytest.fail("session and file set-ups are not held by a holder")
+    run.side.session, run.side.in_file = ("db",), "table"
+    run.ask(_calls())
+    lines = {line[2]: line for line in run.side.lines()}
+    holder, piece = lines["hold:db"][0], lines["hold_file:table"][0]
+    assert lines["hold_file:table"][1] == holder != str(os.getpid())
+    assert {line[1] for line in _ran(run)} == {piece}
+    assert [line[2] for line in run.side.lines() if line[0] == holder] == [
+        "hold:db",
+        "release",
+    ]
 
 
 # §2 answering; B21
@@ -278,4 +314,81 @@ def test_a_piece_holder_starts_from_a_holder_that_has_imported_no_other_test_fil
     run.ask(_calls())
     collects = [line for line in run.side.lines() if line[2] == "collect"]
     assert len({line[0] for line in collects}) == 2
-    assert {line[1] for line in collects} == {str(os.getpid())}
+    holders = {line[1] for line in collects}
+    assert not holders & {line[0] for line in collects} | {str(os.getpid())} & holders
+
+
+# §2 answering
+def test_a_session_set_up_runs_once_for_two_files(run: _Run) -> None:
+    """A session set-up runs once for two files."""
+    run.side.session = ("db",)
+    answerer = Answerer(
+        run.side, _Watch(Consumption()), _name, run.announce, Consumption()
+    )
+    for file in (FILE, "test_other.py"):
+        call = for_test(_name, file, "a").call.id
+        answerer.piece(file, [_started(call)], lambda a, s: run.landed.append((a, s)))
+    answerer.close(lambda a, s: run.landed.append((a, s)))
+    said = [line[2] for line in run.side.lines()]
+    assert said.count("hold:db") == 1 and said.count("release") == 1
+    assert len(_ran(run)) == 2
+
+
+# §2 answering
+def test_a_file_set_up_runs_once_for_two_calls(run: _Run) -> None:
+    """A file set-up runs once for two calls, and is cleaned up after both."""
+    run.side.in_file = "table"
+    run.ask(_calls())
+    said = [line[2].split(":")[0] for line in run.side.lines()]
+    assert said.count("hold_file") == 1 and said.count("run") == 2
+    assert said.index("release_file") > max(
+        i for i, what in enumerate(said) if what == "run"
+    )
+
+
+# §2 answering; B9
+def test_a_value_patched_in_one_call_is_not_seen_by_the_next(run: _Run) -> None:
+    """A value patched in one call is not seen by the next."""
+    run.ask(_calls())
+    saw = [x[2] for x in run.side.lines() if x[2].startswith("saw:")]
+    assert saw == ["saw:original", "saw:original"]
+
+
+# §5; §2 answering
+def test_what_a_set_up_consumed_is_inherited_by_each_call_that_uses_it(
+    tmp_path: Path,
+) -> None:
+    """What a set-up consumed is inherited by each call that uses it, under the real watch."""
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "session.cfg").write_text("one")
+    native = importlib.import_module("testtorrent._native")
+    observer = Observer(root, native.consumed)
+    assert observer.unavailable() is None
+    side = _Side(root / "log", session=("db",), root=root)
+    run = _Run(side)
+    answerer = Answerer(side, observer, _name, run.announce, Consumption())
+    answerer.piece(
+        FILE,
+        [_started(c) for c in _calls()],
+        lambda a, s: run.landed.append((a, s)),
+    )
+    answerer.close(lambda a, s: run.landed.append((a, s)))
+    answers = {a.question: a for a, _ in run.landed}
+    for call in _calls():
+        consumption = answers[call].consumption
+        assert consumption.not_shared is None
+        assert "file:session.cfg" in [e["slot"] for e in consumption.consumed]
+
+
+# §2 table
+def test_each_set_up_and_clean_up_is_its_own_question_with_its_own_answer(
+    run: _Run,
+) -> None:
+    """Each set-up and clean-up is its own question with its own answer."""
+    run.side.session, run.side.in_file = ("db",), "table"
+    a, b = _questions("a"), _questions("b")
+    ids = [a.setup.id, a.call.id, b.setup.id, b.call.id]
+    answers = run.ask(ids)
+    assert set(answers) == {*ids, a.cleanup.id, b.cleanup.id}
+    assert len(run.landed) == 6
