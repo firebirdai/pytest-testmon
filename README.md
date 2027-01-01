@@ -21,6 +21,8 @@ pytest --testtorrent-peers 16
 
 The tag `testtorrent-v1.0.0` is created when the code is published.
 
+A test is counted as answered earlier only when the run did not execute it, or when a peer has failed it since the run executed it. A run that does not know a test is answered executes it.
+
 `--testtorrent-peers N` replaces `-n N`. Every other pytest option means what it always means. When pytest is run with `--testtorrent-peers 4`, the first line says `4 peers` and every test is reported exactly once. When pytest is run with `--testtorrent-peers 4` and `-x`, the first line says `4 peers` and the run stops at the first failure.
 
 When a test answered by a run of the whole suite is then chosen by its directory, its file, its node id, `-k` or `-m`, the run reports it as answered earlier.

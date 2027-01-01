@@ -17,9 +17,20 @@ from tests.support_a import passes
 from tests.support_integrator import refusing_one
 
 
-def test_when_the_same_change_is_made_to_one_file_in_a_directory_of_ten_files_and_in_a_directory_of_a_thousand_files_each_on_a_warm_server_and_with_the_same_tests_using_that_file_the_two_last_lines_count_the_same_number_of_nodes_sent() -> None:
+def test_when_the_same_change_is_made_to_one_file_in_a_directory_of_ten_files_and_in_a_directory_of_a_thousand_files_each_on_a_warm_server_and_with_the_same_tests_using_that_file_the_two_last_lines_count_the_same_number_of_nodes_sent(project: Project) -> None:
     """When the same change is made to one file in a directory of ten files and in a directory of a thousand files, each on a warm server and with the same tests using that file, the two last lines count the same number of nodes sent."""
-    pytest.fail("not written")
+    sent = []
+    for size in (10, 1000):
+        made = Project(project.path.parent / f"of{size}", project.server, uuid.uuid4().hex)
+        made.path.mkdir()
+        made.write("pytest.ini", "[pytest]\n")
+        for number in range(size):
+            made.write(f"prices/{number}.txt", f"{made.marker} {number}")
+        made.write("test_tax.py", project.noting("test_vat", "assert open('prices/0.txt').read()"))
+        passes(made)
+        made.write("prices/0.txt", f"{made.marker} changed")
+        sent.append(numbers(passes(made))["nodes"])
+    assert sent[0] == sent[1] > 0, sent
 
 
 def test_when_a_suite_grows_tenfold_and_reads_no_new_outside_name_the_last_line_counts_as_many_bound_names_as_before(project: Project) -> None:

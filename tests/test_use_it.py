@@ -9,6 +9,7 @@ import re
 
 import pytest
 from tests.conftest import Project
+from tests.support_integrator import refusing_one
 from tests.support_c import fails_when
 
 
@@ -141,3 +142,13 @@ def test_when_a_run_starts_its_first_line_counts_as_answered_earlier_every_test_
     assert project.pytest().said[0] == "testtorrent: 0 answered earlier, 2 to run, 1 peers"
     project.write("test_new.py", project.noting("test_new"))
     assert project.pytest().said[0] == "testtorrent: 2 answered earlier, 1 to run, 1 peers"
+
+
+def test_a_test_is_counted_as_answered_earlier_only_when_the_run_did_not_execute_it_or_when_a_peer_has_failed_it_since_the_run_executed_it(project: Project) -> None:
+    """A test is counted as answered earlier only when the run did not execute it, or when a peer has failed it since the run executed it."""
+    project.write("test_tax.py", project.noting("test_vat"))
+    with refusing_one(project.server.url, "/observations/") as relay:
+        ran = project.pytest(TESTTORRENT_URL=relay)
+    assert "the server refused: 500" in ran.output, ran.output
+    assert project.ran == ["test_vat"], ran.output
+    assert "1 passed" in ran.output, ran.output

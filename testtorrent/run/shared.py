@@ -183,7 +183,10 @@ class Shared:
         """Sort the run's tests into answered, failed earlier and to run."""
         waiting = self._listed()
         files = {item.nodeid.partition("::")[0] for item in items}
-        unknown = any(_lacks(waiting, discover.question(path).id) for path in files)
+        # While a bind is owed the plan hides what waits on it, so nothing unlisted is known to be answered.
+        binds = (self.page().summary.rules or {}).get("bind.process")
+        owed = binds is not None and binds.discover + binds.blocked + binds.runnable > 0
+        unknown = owed or any(_lacks(waiting, discover.question(path).id) for path in files)
         to_run: set[str] = set()
         failed: dict[str, str] = {}
         for item in items:

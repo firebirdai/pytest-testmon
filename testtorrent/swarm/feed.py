@@ -91,6 +91,8 @@ class Watch:
     def __init__(self, session: Session, page: PlanSnapshot) -> None:
         """Follow the run from the plan it was read at."""
         self._left: dict[str, PlanFragment] = {}
+        # Questions seen to be answered: a question the run never saw listed is not among them.
+        self._settled: set[str] = set()
         self._active: dict[str, datetime] = {}
         self._lock = threading.Lock()
         self._stopped = threading.Event()
@@ -101,10 +103,11 @@ class Watch:
         follower.start()
 
     def answered(self, *questions: str) -> bool:
-        """Say whether none of these questions of this run is still to be answered."""
+        """Say whether one of these questions was seen answered and none is still to be answered."""
         with self._lock:
             found = [self._left.get(question) for question in questions]
-        return all(listed is None or listed.state in ("satisfied", "failed") for listed in found)
+            settled = any(question in self._settled for question in questions)
+        return settled and all(listed is None or listed.state in ("satisfied", "failed") for listed in found)
 
     def started(self, question: str) -> bool:
         """Say whether a peer is working on a question."""
@@ -146,14 +149,22 @@ class Watch:
         if binds is not None and binds.discover + binds.blocked + binds.runnable:
             return
         with self._lock:
-            self._left = {}
+            before, self._left = set(self._left), {}
         self._change(page.changes.data)
+        with self._lock:
+            self._settled |= before - set(self._left)
 
     def _change(self, changes: list) -> None:
         """Add what is listed and drop what was removed."""
         with self._lock:
             for change in (change.to_dict() for change in changes):
+                question = change["question"]
                 if change["type"] == "upsert":
-                    self._left[change["question"]] = PlanFragment.from_dict(change["fragment"])
+                    self._left[question] = PlanFragment.from_dict(change["fragment"])
+                    if self._left[question].state in ("satisfied", "failed"):
+                        self._settled.add(question)
+                    else:
+                        self._settled.discard(question)
                 else:
-                    self._left.pop(change["question"], None)
+                    self._left.pop(question, None)
+                    self._settled.add(question)
