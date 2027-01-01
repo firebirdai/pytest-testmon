@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from glob import glob
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -20,6 +21,16 @@ _OMIT = ["__pycache__", ".pytest_cache", ".git"]
 _OPTIONS = "command-line options"
 
 Reply = dict[str, Any]
+
+
+@dataclass
+class _Ran:
+    """Holds one watched run: its plugin, its exit and each asked test's consumed entries."""
+
+    run: Any
+    status: int
+    refusal: str | None
+    consumed: dict[str, list[dict[str, str]]]
 
 
 class Prover:
@@ -53,8 +64,10 @@ class Prover:
         answers = [{"id": a["id"], **answered["tests"][a["test"]]} for a in asks]
         return {"type": "answers", "piece": piece, "answers": answers, "unasked": answered["unasked"]}
 
-    def collect(self, file: str) -> Reply:
-        found = self._forked(lambda: self._collect(file))
+    def collect(self, file: str, consumed: bool = False) -> Reply:
+        """The tests of a file; asked for `consumed`, also what the list of them depends on."""
+        work = self._watched if consumed else self._collect
+        found = self._forked(lambda: work(file))
         if "died" in found:
             found = {"tests": [], "error": found["died"]}
         return {"type": "collected", "file": file, **found}
@@ -98,21 +111,22 @@ class Prover:
                 found[file] = _entries(file, sums)
         return {"files": found}
 
-    def _answer(self, file: str, tests: list[str]) -> Reply:
+    def _run(self, file: str, asked: set[str] | None, *extra: str) -> "_Ran":
+        """One pytest run of a file under the watch, and what it consumed or why that is not shared."""
         watching = Observer(self._root).watch()
         from testtorrent.blocks import Tracking, executed  # under the watch, as pytest is
         from testtorrent.run import Run
 
         tracking = Tracking(self._root)
-        run = Run(tracking, set(tests))
-        status = self._pytest(file, run)
+        run = Run(tracking, asked)
+        status = self._pytest(file, run, *extra)
         lines, shared = tracking.finish()
         measured = set(shared).union(*(set(files) for files in lines.values()))
         used: dict[str, list[dict[str, str]]] = {}
         whole: set[str] = set()
         # Most files a test names were run only at import: one fingerprint each, whatever the tests.
-        at_import = {path: executed(self._root / path, lines_of) for path, lines_of in shared.items()}
-        for test in tests:
+        at_import = {path: executed(self._root / path, ran) for path, ran in shared.items()}
+        for test in asked or [""]:
             files = lines.get(test, {})
             used[test] = []
             for path in sorted({*files, *shared}):
@@ -128,21 +142,37 @@ class Prover:
             refusal = "coverage did not measure the whole run"
         if not refusal and status not in (0, 1, 5):
             refusal = f"pytest exited {status}"
+        if not refusal and run.failures:
+            refusal = "the file did not collect"
         # A Python file testmon gives blocks for is held by those, unless something also read it as data.
         traced = [
             e for e in consumption.consumed
             if not (e["kind"] == "read" and e["path"] in measured - whole - consumption.data)
         ]
+        consumed = {test: traced + entries for test, entries in used.items()}
+        return _Ran(run, status, " ".join(refusal.split()) if refusal else None, consumed)
+
+    def _watched(self, file: str) -> Reply:
+        """The tests of a file with what collecting them consumed."""
+        ran = self._run(file, None, "--collect-only")
+        if ran.run.failures or ran.status not in (0, 5):
+            return {"tests": [], "error": "\n".join(ran.run.failures) or f"pytest exited {ran.status}"}
+        if ran.refusal:
+            return {"tests": ran.run.collected, "not_shared": ran.refusal}
+        return {"tests": ran.run.collected, "consumed": ran.consumed[""]}
+
+    def _answer(self, file: str, tests: list[str]) -> Reply:
+        ran = self._run(file, set(tests))
         answers: Reply = {}
         for test in tests:
-            answer = run.outcome(test)
+            answer = ran.run.outcome(test)
             if answer["outcome"] != "not_run":
-                if refusal or run.failures:
-                    answer["not_shared"] = " ".join((refusal or "the file did not collect").split())
+                if ran.refusal:
+                    answer["not_shared"] = ran.refusal
                 else:
-                    answer["consumed"] = traced + used[test]
+                    answer["consumed"] = ran.consumed[test]
             answers[test] = answer
-        return {"tests": answers, "unasked": [t for t in run.collected if t not in run.asked]}
+        return {"tests": answers, "unasked": [t for t in ran.run.collected if t not in tests]}
 
     def _forked(self, work: Callable[[], Reply]) -> Reply:
         """One child does one piece of work and exits, so no question sees another's imports."""
@@ -235,7 +265,7 @@ def _reply(prover: Prover, root: Path, kind: str, request: Mapping[str, Any]) ->
         case "ask_piece":
             return prover.ask_piece(request["piece"], request["asks"])
         case "collect":
-            return prover.collect(request["file"])
+            return prover.collect(request["file"], request.get("consumed", False))
         case "blocks":
             return prover.blocks(request["files"])
         case "bind":

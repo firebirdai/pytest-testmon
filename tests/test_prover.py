@@ -542,3 +542,30 @@ def test_one_files_run_costs_at_most_twice_plain_pytest(root: Path, start: Calla
     watched = time.monotonic() - started
     assert {a["outcome"] for a in reply["answers"]} == {"pass"} and not reply["answers"][0].get("not_shared")
     assert watched <= 2 * alone, f"{watched:.2f}s against {alone:.2f}s of plain pytest"
+
+
+def test_collect_reports_what_the_list_of_tests_consumed(root: Path, start: Callable[..., Send]) -> None:
+    (root / "cases.py").write_text("NAMES = ['a', 'b']\n")
+    (root / "cases.txt").write_text("c d")
+    (root / "conftest.py").write_text(
+        "def pytest_generate_tests(metafunc):\n"
+        "    if 'row' in metafunc.fixturenames:\n"
+        "        metafunc.parametrize('row', open('cases.txt').read().split())\n"
+    )
+    (root / "test_list.py").write_text(
+        "import pytest\nimport cases\n\n@pytest.mark.parametrize('name', cases.NAMES)\ndef test_name(name):\n    pass\n\n"
+        "def test_row(row):\n    pass\n"
+    )
+    send = start()
+    reply = send("collect", file="test_list.py", consumed=True)
+    assert len(reply["tests"]) == 4 and not reply.get("not_shared"), reply
+    assert _blocks(reply, "cases.py") and _blocks(reply, "conftest.py") and _blocks(reply, "test_list.py"), reply
+    assert _covered(reply, "read", "cases.txt"), reply
+    assert set(send("hello", protocol=1, root=str(root))["always"]) <= {f"{e['kind']}:{e.get('name')}" for e in reply["consumed"]}
+    assert set(send("collect", file="test_list.py")) == {"type", "file", "tests"}
+
+
+def test_a_collection_that_was_not_watched_through_is_not_shared(root: Path, start: Callable[..., Send]) -> None:
+    (root / "test_child.py").write_text("import subprocess\nsubprocess.run(['true'])\ndef test_child():\n    pass\n")
+    reply = start()("collect", file="test_child.py", consumed=True)
+    assert reply["not_shared"] and "consumed" not in reply and reply["tests"], reply
