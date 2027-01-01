@@ -21,3 +21,7 @@ build-backend = "poetry.core.masonry.api"
 
 [tool.pydust]
 self_managed = true
+
+# Pydust 0.26.0 registers a pytest plugin that pytest 9 refuses; it is a build tool here, not a test plugin.
+[tool.pytest.ini_options]
+addopts = "-p no:pydust"

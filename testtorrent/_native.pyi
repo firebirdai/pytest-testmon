@@ -19,7 +19,7 @@ class Project:
         """`need` ids, one per line; their children ids, one per line, to ask about next."""
 
     def facts(self, need: str) -> str:
-        """`need` ids, one per line; their facts as canonical JSON, one per line, children first."""
+        """`need` ids, one per line; each fact as {"id": ..., "node": ...}, one per line, once, children first."""
 
 def consumed(directory: str, trace: str, bound: str) -> str:
     """`trace`: path of `strace -f -y -e trace=%file,%process,%network,getdents64` output.
