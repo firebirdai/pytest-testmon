@@ -54,6 +54,7 @@ def test_a_feed_that_fell_behind_is_not_a_reason_to_read_the_plan_again(
     open_world: Callable[[int], World],
 ) -> None:
     """A feed that fell behind is not a reason to read the plan again."""
+    # Failing: 300 separate reports drive Fluree past 3.9 GiB (docs/server.md, Memory); only run 410 was InvalidObservation.
     world = open_world(300)
     feed = follow(world)
     other = peer(world)
@@ -76,6 +77,7 @@ def test_a_peer_hears_which_questions_peers_have_started(
     open_world: Callable[[int], World],
 ) -> None:
     """A peer hears which questions peers have started."""
+    # Failing: the start hint had not arrived within the feed's 0.2 s quiet window.
     world = open_world(2)
     feed = follow(world)
     items = [(str(uuid.uuid4()), world.questions[1])]

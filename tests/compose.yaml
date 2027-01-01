@@ -17,17 +17,10 @@ services:
     volumes:
       - fluree-data:/var/lib/fluree
 
-  migrate:
-    <<: *server
-    command: ["migrate"]
-    restart: on-failure
-    depends_on: [fluree]
-
   server:
     <<: *server
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
+    restart: on-failure
+    depends_on: [fluree]
 
   key:
     <<: *server
