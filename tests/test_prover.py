@@ -432,3 +432,14 @@ def test_native_third_party_code_consumes_the_whole_environment(root: Path, star
         assert _covered(_answer(root, start(), f"import importlib.util as u\n{load}"), "env", "*")
     finally:
         shutil.rmtree(copied.parent)
+
+
+def test_an_internal_error_is_a_reply_and_the_prover_goes_on(start: Callable[..., Send]) -> None:
+    send = start()
+    reply = send("bind", id="x", slot="nothing:known")
+    assert reply["type"] == "error" and "nothing:known" in reply["reason"], reply
+    assert send("goals")["files"]
+
+
+def test_the_repository_directory_is_left_out_of_every_root(root: Path, start: Callable[..., Send]) -> None:
+    assert ".git" in start()("hello", protocol=1, root=str(root))["omit"]

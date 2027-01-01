@@ -16,7 +16,7 @@ from typing import Any, BinaryIO
 from testtorrent import binds, trace
 from testtorrent.observe import CONFIGURATION, Observer
 
-_OMIT = ["__pycache__", ".pytest_cache"]
+_OMIT = ["__pycache__", ".pytest_cache", ".git"]
 _OPTIONS = "command-line options"
 
 Reply = dict[str, Any]
@@ -207,28 +207,37 @@ def serve(requests: BinaryIO, out: BinaryIO, options: list[str]) -> None:
         kind = request["type"]
         if kind == "bye":
             return
-        if kind == "hello":
-            root = Path(request["root"])
-            prover = Prover(root, options)
-            reply = prover.ready()
-        elif prover is None:
-            raise ValueError("no hello")
-        elif kind == "goals":
-            reply = prover.goals()
-        elif kind == "ask_piece":
-            reply = prover.ask_piece(request["piece"], request["asks"])
-        elif kind == "collect":
-            reply = prover.collect(request["file"])
-        elif kind == "blocks":
-            reply = prover.blocks(request["files"])
-        elif kind == "bind":
-            held = binds.value(request["slot"], root)
-            encoded = None if held is None else base64.b64encode(held).decode()
-            reply = {"type": "bound", "id": request["id"], "value": encoded}
-        else:
-            raise ValueError(f"unknown request: {kind}")
+        try:
+            if kind == "hello":
+                root = Path(request["root"])
+                prover = Prover(root, options)
+                reply = prover.ready()
+            elif prover is None:
+                raise ValueError("no hello")
+            else:
+                reply = _reply(prover, root, kind, request)
+        except Exception as error:  # the swarm counts what it asked as errored and goes on
+            reply = {"type": "error", "reason": " ".join(repr(error).split())}
         out.write(json.dumps(reply).encode() + b"\n")
         out.flush()
+
+
+def _reply(prover: Prover, root: Path, kind: str, request: Mapping[str, Any]) -> Reply:
+    match kind:
+        case "goals":
+            return prover.goals()
+        case "ask_piece":
+            return prover.ask_piece(request["piece"], request["asks"])
+        case "collect":
+            return prover.collect(request["file"])
+        case "blocks":
+            return prover.blocks(request["files"])
+        case "bind":
+            held = binds.value(request["slot"], root)
+            encoded = None if held is None else base64.b64encode(held).decode()
+            return {"type": "bound", "id": request["id"], "value": encoded}
+        case _:
+            raise ValueError(f"unknown request: {kind}")
 
 
 def main() -> None:
