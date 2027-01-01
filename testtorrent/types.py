@@ -198,6 +198,10 @@ class Reporting(Protocol):
 
     def flush(self) -> None: ...
 
+    def hear(self, answered: Mapping[str, str]) -> None:
+        """Compare what peers answered with what this peer asked."""
+        ...
+
     def counts(self) -> "Counts": ...
 
 

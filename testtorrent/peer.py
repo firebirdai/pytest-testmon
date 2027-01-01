@@ -143,6 +143,7 @@ class _Peer:
 
     def _hear(self) -> Heard:
         heard = self._tools.feed.heard()
+        self._tools.report.hear(heard.answered)
         if heard.behind:
             # A new cursor from a page of one; no page is read again to refresh.
             self._tools.feed.follow(self._server.read(self._run, None, 1).event_cursor)

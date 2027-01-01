@@ -104,6 +104,9 @@ class _Double:
     def flush(self) -> None:
         return None
 
+    def hear(self, answered: Mapping[str, str]) -> None:
+        return None
+
     def counts(self) -> Counts:
         return Counts()
 
