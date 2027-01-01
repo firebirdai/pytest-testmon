@@ -26,6 +26,7 @@ class Question:
     rule: str
     phase: str
     parameters: Mapping[str, JSON]
+    edges: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,7 @@ class Page:
     version: str
     event_cursor: str
     next_cursor: str | None = None
+    failed: int = 0
 
 
 @dataclass(frozen=True)
@@ -94,6 +96,7 @@ class Answer:
     question: str
     outcome: Outcome
     consumption: Consumption
+    # Per output name its facts children first, the answer node last.
     outputs: Mapping[str, tuple[Fact, ...]] = field(default_factory=dict)
     report: str | None = None
     covers: Mapping[str, str] = field(default_factory=dict)
@@ -139,6 +142,10 @@ class Server(Protocol):
     def read(self, run: str, cursor: str | None, limit: int) -> Page: ...
 
     def want(self, run: str, ids: Sequence[str]) -> Mapping[str, Question]: ...
+
+    def fetch(self, run: str, ids: Sequence[str]) -> Mapping[str, Fact]:
+        """Nodes that are not questions, by id."""
+        ...
 
     def start(
         self, run: str, batch: int, items: Sequence[tuple[str, str]]
