@@ -15,6 +15,7 @@ python -m testtorrent.prover [PYTEST OPTION ...]
 - The messages are the swarm's `docs/prover-protocol.md`.
 - What could not be observed is not shared: a subprocess, a network, a live thread, a file outside the
   root, the whole environment listed, or any pytest option on the prover's command line.
+- A skipped test is `skipped`: it ran its skip decision, so it is an answer like any other.
 - A test that did not run is `not_run`, never `pass`.
 
 Sharing needs Linux with `strace`.

@@ -120,7 +120,11 @@ def test_each_test_of_a_piece_has_its_own_outcome(start: Callable[..., Send]) ->
     answers = _piece(start())
     outcomes = {name: a["outcome"] for name, a in answers.items()}
     assert outcomes["test_sum"] == "pass" and outcomes["test_wrong"] == "fail"
-    assert outcomes["test_skipped"] == "not_run"
+    assert outcomes["test_skipped"] == "skipped"
+
+
+def test_a_skipped_test_names_what_it_consumed(start: Callable[..., Send]) -> None:
+    assert _names(_piece(start(), "test_sum.py", "test_skipped")["test_skipped"])
 
 
 def test_only_the_asked_tests_run(start: Callable[..., Send]) -> None:

@@ -47,12 +47,13 @@ class Run:
             self.failures.append(report.longreprtext)
 
     def outcome(self, test: str) -> Reply:
-        """`pass` only for a test that ran its call and failed nowhere."""
+        """`pass` only for a test that ran its call and failed nowhere; a skip is its own outcome."""
         reports = self.tests.get(test, [])
         failed = [r.longreprtext for r in reports if r.failed] or self.failures
         if failed:
             report = "\n".join(failed).encode()[:65536].decode(errors="ignore")
             return {"outcome": "fail", "report": report}
-        skipped = any(r.skipped for r in reports)
+        if any(r.skipped for r in reports):
+            return {"outcome": "skipped"}
         ran = any(r.when == "call" for r in reports)
-        return {"outcome": "pass" if ran and not skipped else "not_run"}
+        return {"outcome": "pass" if ran else "not_run"}
