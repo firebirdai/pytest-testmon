@@ -1,0 +1,3 @@
+[
+{"id": "2cfaae910dd495ec5e4d82eba3351f564bd71a1758b7d787e21a52db90717a39", "node": {"kind": "question", "value": {"rule": "test.pytest", "ruleVersion": "1", "phase": "aggregate", "parameters": {"test": "tests/test_tax.py::test_vat"}, "outputs": {}}, "edges": [{"role": "requires:call", "target": "48d7818b601d85ca3c4cabdabb30396019cb6133acf666139a28f5eea2a6f16a"}, {"role": "requires:cleanup:rate@tests/conftest.py", "target": "2366c725d406ca391c46cebf46b00d219f5f942170d8ace8ffdd58bfc836c25d"}, {"role": "requires:setup:rate@tests/conftest.py", "target": "35c6e7a8d80cecaa60e389c0c50e380b0f7ebd1f2fe78a5fbf8b4be45f1a02e9"}]}}
+]

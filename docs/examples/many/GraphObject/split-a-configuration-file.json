@@ -1,0 +1,8 @@
+[
+{"id": "fe2468e4fabbe236b0049ebcd2c9f7beb11e8ffc721483098195f90b27ec7521", "node": {"kind": "question", "value": {"rule": "split.config", "ruleVersion": "1", "phase": "intermediate", "parameters": {"format": "ini"}, "outputs": {"names": "name-group"}}, "edges": [{"role": "content", "target": "a9aa9fdc6fc02e12f0e4d25c8bcc0f65a465a9e98a8f2ee279b4a2fd6f347e8a"}]}},
+{"id": "efb021a9d778492a175565fe7ca68d5b7265e4ff1e4cce50853ec3201785b64a", "node": {"kind": "answer", "value": {"output": "names", "type": "name-group", "digest": "c02c4d1542413c3aaadfd9062107b55abbed84b7969a7de8bcef8a7d5a9c6ac4"}, "edges": [{"role": "value", "target": "c02c4d1542413c3aaadfd9062107b55abbed84b7969a7de8bcef8a7d5a9c6ac4"}]}},
+{"id": "a9aa9fdc6fc02e12f0e4d25c8bcc0f65a465a9e98a8f2ee279b4a2fd6f347e8a", "node": {"kind": "input", "value": {"slot": "content", "type": "file", "presence": "present", "digest": "c809c969ec7e11b9ff37784e9c6fcc0b7c5148d168e18b05aed797e03fbd6ead"}, "edges": []}},
+{"id": "c02c4d1542413c3aaadfd9062107b55abbed84b7969a7de8bcef8a7d5a9c6ac4", "node": {"kind": "group", "value": {"purpose": "names", "count": 1}, "edges": [{"role": "config:pytest.testpaths", "target": "1e8bb35c5923e365a25c580dbfc952e285cce2a2ed31032dc563c2385094f6bd"}]}},
+{"id": "1e8bb35c5923e365a25c580dbfc952e285cce2a2ed31032dc563c2385094f6bd", "node": {"kind": "input", "value": {"slot": "config:pytest.testpaths", "type": "config", "presence": "present", "digest": "59830ebc3a4184110566bf1a290d08473dfdcbd492ce498b14cd1a5e2fa2e441"}, "edges": []}},
+{"id": "085333668037840f75509fec9049966ca10e00365a653d3cf6936087e62f9478", "node": {"kind": "group", "value": {"purpose": "dependencies", "count": 0}, "edges": []}}
+]

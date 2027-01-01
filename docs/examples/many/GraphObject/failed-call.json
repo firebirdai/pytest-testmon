@@ -1,0 +1,5 @@
+[
+{"id": "48d7818b601d85ca3c4cabdabb30396019cb6133acf666139a28f5eea2a6f16a", "node": {"kind": "question", "value": {"rule": "call.pytest", "ruleVersion": "1", "phase": "body", "parameters": {"test": "tests/test_tax.py::test_vat"}, "outputs": {"verdict": "verdict"}}, "edges": [{"role": "requires:setup:rate@tests/conftest.py", "target": "35c6e7a8d80cecaa60e389c0c50e380b0f7ebd1f2fe78a5fbf8b4be45f1a02e9"}]}},
+{"id": "9564a2e0c6470d2bfeb66d3b321c33f9395c33b51d2baa1f5e8105f1b84a67a1", "node": {"kind": "answer", "value": {"output": "verdict", "type": "verdict", "digest": "33d04bd775e7b6c6436742508b41fa693a15bd2c902fcd994253392abd717740"}, "edges": [{"role": "report", "target": "f3b5f31d038b15453229964f90a5baa1e0b139e55a2620fada5293e7503d9e96"}]}},
+{"id": "f3b5f31d038b15453229964f90a5baa1e0b139e55a2620fada5293e7503d9e96", "node": {"kind": "text", "value": {"text": "assert 1.2 == 1.3"}, "edges": []}}
+]

@@ -1,0 +1,31 @@
+site_name: TestTorrent
+theme:
+  name: material
+plugins:
+  - search
+  - include-markdown
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [.]
+          options:
+            show_if_no_docstring: true
+            show_root_heading: true
+            show_submodules: true
+markdown_extensions:
+  - tables
+  - toc:
+      permalink: true
+nav:
+  - TestTorrent: index.md
+  - The graph: graph.md
+  - The conversation: conversation.md
+  - What it costs: costs.md
+  - Reference:
+      - testtorrent: reference/testtorrent.md
+      - run: reference/run.md
+      - questions: reference/questions.md
+      - nodes: reference/nodes.md
+      - observe: reference/observe.md
+      - swarm: reference/swarm.md
+      - swarm.wire: reference/wire.md

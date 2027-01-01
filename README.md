@@ -1,256 +1,190 @@
-<img src=https://user-images.githubusercontent.com/135344/219700265-0a9b152f-7285-4607-bbce-0c9aeddd520b.svg width=300>
+# TestTorrent
 
-This is a pytest plug-in which automatically selects and re-executes
-only tests affected by recent changes. How is this possible in dynamic
-language like Python and how reliable is it? Read here: [Determining
-affected tests](https://testmon.org/blog/determining-affected-tests/?ref=readme)
+**A test is a question over a versioned graph of facts. Running the test is only one way to establish the answer.**
 
-## Quickstart
+TestTorrent is a pytest plugin. When anyone, in any pull request, has already answered the same question over the same facts, your run reports that answer and does not run the test. Every worker in every pull request is a peer: it publishes each answer the moment it has one and drops work the moment a peer answers it. When a peer answers a test that a run has not yet started, the run does not run it and reports the peer's answer.
 
-    pip install pytest-testmon
+## The promise
 
-    # build the dependency database and save it to .testmondata
-    pytest --testmon
+Adding another hundred pull requests whose code mostly overlaps costs about the sum of what is distinct in them. When four pull requests that each change a different function run at the same time, the sum of their last lines counts each distinct question once, apart from the duplicates a busy worker is allowed, and not once for each pull request. Work follows the change. It never follows the size of the suite, the number of pull requests or the age of the history. A run is told what is left to do, so even the reply to an unchanged run does not grow with the suite. When an unchanged suite that has grown tenfold with passing tests is run again, the last line shows the same number of requests. The reply follows what is left and what failed. When a fact a test observed differs from every earlier answer, the next run runs that test instead of reporting it answered earlier; the [limits of observation](docs/graph.md#limits-of-observation) say what is not observed.
 
-    # change some of your code (with test coverage)
+Each call's answer is published when the call ends. When a run is killed after some of its tests have finished, the next run reports those tests as answered earlier. A test is answered once its fixtures' clean-ups have judged its call, so a run that was killed before cleaning up is followed by one that runs those calls again.
 
-    # only run tests affected by recent changes
-    pytest --testmon
+## Use it
 
-To learn more about different options you can use with testmon, please
-head to [testmon.org](https://testmon.org/local/?ref=readme)
-
-## CI
-
-Millions of CI jobs use testmon to make testing more efficient. To learn how
-to set it up, head to [testmon.org](https://testmon.org/ci/?ref=readme).
-
-### Firebird v2 sessions and proofs
-
-Run pytest with `--tmnet`, set `tmnet_url` to the deployed Firebird Testmon
-server's base URL, and provide `TMNET_API_KEY`. That URL uses the Firebird
-v2 session API. Leave `tmnet_url` unset to use the hosted Testmon service
-with the upstream protocol.
-
-Ordinary xdist runs using `--dist loadfile` automatically check for matching
-observations as they schedule tests. The controller also reports tests already
-assigned to its workers and asks about upcoming work. A fresh peer hint lets
-it start with a different unassigned file. Each file keeps its worker affinity.
-If every file has a peer hint, or the server can't provide one, dispatch
-continues. Skipping a test still requires matching completed evidence.
-
-A required v2 call allows 60 seconds to connect and five minutes per
-response read. Optional work hints and live lookups use a separate
-three-second connection. Final confirmation of reused results uses the
-required call budget.
-
-The v2 transport uses urllib3 connection pools with exponential backoff
-and jitter. Required lookups, result uploads and finish calls retry temporary
-HTTP failures (408, 429, 500, 502, 503 and 504). The retry budget is eight
-additional attempts, including up to two read retries. The per-attempt
-timeouts still apply. Peer hints use a separate connection without retries
-so a slow peer cannot hold up execution.
-
-A repeated upload sends the same JSON body, execution ID and request ID.
-This requires a server that deduplicates accepted result events within
-an open execution, as Firebird's Fluree server does. Registration, attribute
-replacement and deletion retry connection establishment only. Authentication
-failures, invalid messages and RPC faults surface to the caller.
-
-For result uploads, Testmon splits large batches before transmission,
-targeting 4 MiB per request and keeping each test and its dependencies
-together. One large result may exceed the target but must fit the server's
-64 MiB request limit. The client reports encoded bytes in the
-`http.request.body.size` span attribute.
-
-The controller uses the test names returned at selection when registering
-new cases, avoiding a second historical lookup after collection.
-
-#### Trace a slow pytest startup
-
-Install `pytest-testmon[telemetry]` on the controller. The plugin uses
-`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`
-for OTLP over HTTP. The job log prints the trace ID and elapsed time as
-each milestone arrives. Search for that trace ID or the GitHub run ID
-(`cicd.pipeline.run.id`) in your trace viewer.
-
-The `pytest.startup` trace covers initial configuration, dependency discovery,
-Testmon initialization and selection, then worker startup, collection and
-dispatch through the first reported test start. Worker intervals show when
-the controller received each ready and collection message. Compare their
-overlap to find the slowest worker. The `testmon.backend` attribute records
-whether selection used local or remote storage. Spans omit test names,
-source paths, request payloads and credentials.
-
-#### Publish proofs for a declared manifest
-
-On a runner publishing shared proofs, load
-`-p testmon.proof_events` and set
-`TESTMON_V2_PROOF_URL`, `TESTMON_V2_PROOF_MANIFEST`, and the existing
-`TMNET_API_KEY`. Each manifest entry is keyed by a pytest node ID or a relative
-Python test file path. For a node ID, declare `scope`, `recipe`, `revision`,
-`inputs`, `fact`, `classname`, and `name`. The fact equals the node ID and the
-classname and name match the pytest JUnit identity. CI must collect explicitly
-declared node IDs.
-
-A file entry declares `scope`, `recipe`, `revision`, and `inputs`. Pytest
-supplies the identities of the cases it collects from that file. The declared
-inputs must cover every case that can be selected from the file, including
-shared fixtures, discovered resources and the execution environment. Use an
-explicit node entry when its inputs differ. The client supports serial pytest
-and xdist with `--dist loadfile`. The xdist controller plans and publishes
-results for all its workers.
-
-A result can be reused when the server has a verified certificate. This
-controller observes joined proofs in the background. Each file stays on one
-worker, and the controller sends only enough tests for xdist’s lookahead. A
-proof can remove a test from the file’s undispatched remainder. Files containing
-independent tests run ahead of files containing only joined tests. When xdist
-reorders files, each controller shuffles similarly sized files that are fully
-covered by its proof manifest. Overlapping runs can then cover different files
-first. If a proof is still missing at dispatch, the worker runs the test. A
-controller publishes an owned result after setup, call, and teardown pass
-and every shared fixture used by the test has closed successfully.
-After a joined test passes, the publisher
-can request a backup claim for its planned fingerprint and publish the result.
-The worker does not wait for that request. Serial pytest can also request a
-speculative claim at test setup.
-
-After an interrupted watch, the controller reconnects with the fingerprints
-it still needs. The server starts each watch from current evidence, so a proof
-published during the gap can still save a test that is waiting to be dispatched.
-Repeated reports for the same fingerprint are delivered to the scheduler once.
-
-If planning is unavailable, the tests remain runnable. A failed managed test
-is reported so the server can withdraw its proof. Before returning success,
-the controller reconfirms the fingerprints it skipped. A missing, withdrawn or
-unverifiable result fails the run, and the optional proof receipt lists those
-node IDs under `invalidated`.
-
-The trial can use `python -m testmon.proof_runner --junit results.xml --` followed
-by its normal pytest options and targets. The launcher loads the proof plugin
-and, if this was the sole reason for failure, runs only the invalidated tests
-with the original pytest options and shared reuse disabled. The final JUnit
-includes the original results and the rerun. A skipped or missing rerun, or a
-failure elsewhere in the combined report, keeps the command red.
-Successful reruns also appear under `repaired` in the
-optional receipt. The rerun leaves native Testmon history alone because it
-collects only the requested nodes.
-
-For ordinary PR consumers using a linked publisher project, set
-`TESTMON_V2_PROOF_SOURCE=published`. This uses the existing Testmon project key
-for lookup and watching, and sends no claim or certification requests. The
-publisher keeps its own key. The manifest producer is responsible for listing
-every input. The runner logs `ci_testmon_proof_usage` with counts for initial
-reuse, later reuse, invalidations, repairs, and the final exit code.
-
-### Track a file read outside Python coverage
-
-Tests on the Firebird client can import the following reader to include a
-repository file in the current test's selection inputs:
-
-```python
-from testmon.file_inputs import read_text
-
-workflow = read_text(".github/workflows/ci.yml")
+```sh
+pip install "testtorrent @ git+https://github.com/firebirdai/pytest-testmon@testtorrent-v1.0.0"
+export TESTTORRENT_URL=https://testtorrent.example
+export TESTTORRENT_API_KEY=...
+pytest --testtorrent-peers 16
 ```
 
-Testmon records the file's bytes and checks them on the next run. A file that
-was missing is treated as a different input from an empty file. Reads outside
-the checkout and reads that return different content within a test keep that
-test eligible to run. This reader covers the file it reads. Directory discovery
-and reads by subprocesses still need their own input tracking.
+The tag `testtorrent-v1.0.0` is created when the code is published.
 
-Use the matching directory reader when a test discovers inputs by filename:
+`--testtorrent-peers N` replaces `-n N`. Every other pytest option means what it always means. When pytest is run with `--testtorrent-peers 4`, the first line says `4 peers` and every test is reported exactly once. When pytest is run with `--testtorrent-peers 4` and `-x`, the first line says `4 peers` and the run stops at the first failure.
 
-```python
-from testmon.file_inputs import glob_paths, read_text
+When a test answered by a run of the whole suite is then chosen by its directory, its file, its node id, `-k` or `-m`, the run reports it as answered earlier.
 
-for workflow in glob_paths(".github/workflows", "*.yml"):
-    validate(read_text(workflow))
+To see what a test consumed:
+
+```sh
+pytest --testtorrent-why tests/test_tax.py::test_vat
 ```
 
-The glob tracks matching direct members and their file kinds. Unrelated names
-do not change the selection input. Explicit reads during a pytest collector
-also become inputs to the cases it collects. That lets Testmon revisit a
-collector when a new file can add a parameterized case. Reads made by a
-subprocess still need separate tracking.
+When `--testtorrent-why` is given the id of an answered test, pytest prints the test's question, every dependency it consumed with its name and digest, one per line, and who answered it.
 
-For an inventory defined by Git's index, use `git_tracked_paths` with the
-pathspecs your check uses:
+What you see:
 
-```python
-from pathlib import Path
-from testmon.file_inputs import git_tracked_paths, read_text
-
-for dockerfile in git_tracked_paths(Path.cwd(), "Dockerfile", "**/Dockerfile"):
-    validate(read_text(dockerfile))
+```text
+testtorrent: 59,811 answered earlier, 204 to run, 16 peers
+...
+204 passed, 59,811 answered earlier, 3 failed (answered earlier) in 41s
+testtorrent: computed 204 questions, bound 3 names, sent 1,118 nodes, 41 requests
 ```
 
-Adding or removing a matching tracked path changes the inventory input.
-Untracked paths leave it unchanged. Use `read_text` for the contents of each
-returned file.
+The counts count tests. When a run starts, its first line counts as answered earlier every test that already has an answer, whatever its verdict, and as to run every test that has none. When a test that failed, was skipped or failed as expected (`xfail`) is run again over the same facts, it is not executed, and it is reported and counted as answered earlier: a failed one with the same report, a skipped or `xfail` one without being labelled skipped or `xfail` again.
 
-### Collaborative results with xdist
+When any run ends, its last line states what it computed, how many names it bound from outside the root and what it sent.
 
-When remote Testmon selection is active and pytest uses xdist's
-`--dist loadfile`, the controller checks upcoming tests for completed results
-from other live sessions. It matches observed inputs, keeps each file on one
-worker, and runs ready work without waiting for another session. Reuse does
-not require a runner profile or a second collection. An explicit full run
-continues to execute all selected pytest items. Tests restored by collection
-hooks and tests carrying `# testmon: always-run` execute even when a result
-matches. Observed checkout file reads and directory listings enter the graph.
-An observed subprocess, connection, or untracked external read during
-execution leaves the result incomplete for reuse.
+A run over files whose every test has passed before computes nothing. It binds each outside name its tests depend on, such as an environment name, a package or a left-out file, and sends those answers. With three such names it prints exactly this last line:
 
-Workers release coverage and import data after xdist sends each report.
-If a shared fixture is still open, the controller writes the waiting result
-to a compressed temporary file. It reads results back in batches after
-teardown and closes the file when the backlog drains or pytest exits.
-The controller uses an unnamed SQLite scratch file so it can recycle space
-for each released record. Only the server stores reusable history.
+```text
+testtorrent: computed 0 questions, bound 3 names, sent 6 nodes, 8 requests
+```
 
-In ordinary live v2 sessions, Python and the pytest runner and plugin
-versions identify the environment. Testmon tracks application packages as
-inputs to the tests that use them. The controller hashes the resolved
-top-level package, including native extensions and data files, and includes
-the versions of its declared dependencies. It also checks for missing
-optional imports. An explicit `--testmon-env` still separates histories, so
-use a stable value across compatible installations. Sessions without live
-capture keep the installed-package list in their environment key.
+When the server cannot be reached or `TESTTORRENT_URL` is not set, every test runs and the last line ends with `not shared`.
 
-Testmon follows imports in covered code, including shared fixtures and
-literal calls to `import_module`. A dynamic import with an unresolved name
-prevents reuse. Use `# testmon: always-run` for tests that depend on custom
-loaders, undeclared dependencies accessed only inside third-party code, or
-external state read by native code. Workers must use the controller's
-installation.
+When every test passed, in this run or an earlier one, pytest exits with code 0. When any test failed, in this run or an earlier one, pytest exits with code 1. When nothing is left to run, pytest exits with code 0 and does not report that no tests ran.
 
-For live v2 sessions over directories with local xdist workers, Testmon assigns each file to
-one worker for collection and execution. It combines the workers' collections
-before scheduling tests. A replacement worker recollects its predecessor's
-files and finishes the remaining tests. Pytest retains the worker crash in its
-results. Collection hooks see the files assigned to their worker. Targeted
-file or test invocations keep standard xdist collection.
+To run everything regardless of earlier answers: `pytest --testtorrent-peers 16 --testtorrent-again`. When pytest is run with `--testtorrent-again`, every test runs whatever was answered before, and the next run reports the new answers.
 
-Package inputs include imports referenced by collection hooks in the test
-module and its ancestor conftest files. For example, changing an installed
-list used by `pytest_generate_tests` can introduce a new failing case.
-The new input policy starts a fresh history once because old observations
-lack these edges. Later library upgrades use the recorded dependencies.
+## How it works
 
-A complete collection stores a digest of each test file and its discovered
-test IDs in the project's existing session attributes. Later checkouts can
-skip importing the file when the digest matches, the dependency graph is
-unchanged and every known case is stable. A new file still goes through
-pytest. Missing discovery metadata causes collection. A concurrent writer
-can replace the latest digest and cost a later run a cache hit.
+Everything the plugin does is a question with an answer. An answer is stored under the hash of the question and of the content of exactly what was consumed to compute it.
 
-A shared fixture can keep a result pending until its finalizer runs. The
-controller shares identical dependency records, releases finalizer inputs
-when no test needs them and publishes at most 250 results per batch.
+| Question | Answer |
+|---|---|
+| Split a file | the names inside it, each with its own digest |
+| Bind a name | the present value, as a keyed digest, of an environment name, a package or a left-out file, or its absence |
+| Import a module | what running its top-level code consumed |
+| Discover a file | every test it contains |
+| Set up a fixture | passed or failed, and what set-up consumed |
+| Call a test | passed, failed or skipped |
+| Clean up a fixture | passed or failed |
+| Test | the verdict, composed by the server from its call and the set-ups and clean-ups of every fixture it requested |
 
-The controller confirms results skipped through the live lookup before
-reporting success. Testmon records passes for reuse once pytest has reported
-their setup, call, teardown, and shared fixture finalizers.
+A dependency is a name (a function, config key, file or directory in your files, or an environment name, a package or a left-out file, or the absence of one) or another question's answer. A test never copies what a module or a fixture read. It points at their answers, so four thousand tests share one.
+
+Your directory is a root: a tree of its paths bound to their content, as they are on disk. What `testtorrent_exclude` names and virtual environments are [left out](docs/graph.md#names-and-content): the root holds their names, and a test that reads one binds it. No version control takes part. Two pull requests share everything they have in common.
+
+The CI of the line you keep also sets one variable, so that the server keeps that line's current graph however rarely it runs:
+
+```sh
+export TESTTORRENT_KEEP=main
+```
+
+Storage is the server's: it keeps what open runs, runs closed in the last 14 days and the newest closed run of a kept line reach, and removes the rest on its own schedule ([retention](https://github.com/firebirdai/testmon-server/blob/feat/live-graph-answers/docs/retention.md), on the server's branch until it is merged).
+
+The full design, its principles and what each forbids: [docs/graph.md](docs/graph.md). What is sent and when: [docs/conversation.md](docs/conversation.md). What each event costs: [docs/costs.md](docs/costs.md).
+
+## Read the code
+
+The code is laid out from the outside in. Start at the top of this list; each file says in its first lines which sentence of the docs it exists for.
+
+```text
+pyproject.toml         The package, the pytest entry point and the import contracts.
+generate.sh            Rebuilds nodes/models/ and swarm/wire/ from the server's API document.
+testtorrent/
+  plugin.py            The only file pytest loads, and the only one that sees the run's options.
+  revision.py          The root: every name on disk, with the content of what is not left out.
+  run/                 What a person asked for.
+    shared.py          One shared run from open to end: ask what is left, publish each answer, end.
+    peers.py           --testtorrent-peers N: start N peers; each takes work that is left until none is.
+    binds.py           Ask the bind question for every name this run must bind, as the plan lists them.
+    names.py           What this run holds for a name: read from the root, absent from it, or bound.
+    fixtures.py        What a test requires, and what is published when its phases have run.
+    summary.py         What the terminal says: ran, answered earlier, not shared, what it cost; the exit code.
+    why.py             --testtorrent-why <test id>: what a test consumed, and who answered it.
+  nodes/               What a node is, for every part of the code.
+    models/            The node types, generated from the schemas of the server's API document. Never edited.
+    name.py            A node's name, the SHA-256 of its canonical JSON; the input and group every part builds.
+  questions/           One file per question in the table above. Each is handed its parameters and nothing else.
+    split.py
+    bind.py            A name the root cannot answer: env, package, a left-out file or a path under a left-out directory.
+    imports.py
+    discover.py
+    set_up.py
+    call.py            Also what the call requested while it ran.
+    clean_up.py        Also covers: the calls it judged.
+    test.py
+  observe/             How consumption is seen.
+    scope.py           One recording scope per question, and answer(question, scope, value): the only way to make an answer.
+    reads.py           The events that are reads: files, listings, environment names, packages, config keys, executed names, imports.
+    memo.py            The functools replacements that keep what a memoised value consumed.
+    seams.py           What the parts ask of each other while an answer is made.
+  swarm/               The other peers and the server.
+    session.py         One run's conversation: pin, start, fetch, end.
+    store.py           Three verbs: is this answered, publish this answer, what is left.
+    feed.py            The live stream of peers' starts and answers.
+    wire/              The routes of the server's run API, generated from its API document. It defines no types. Never edited.
+tests/                 One file per section of the docs. Every test is a sentence from that section, runs the real
+                       command against a real server, and checks only what a person sees.
+  compose.yaml         A real server from the server checkout, a fresh store and the tests.
+  Dockerfile           The test environment: the tests without the plugin, their `pytest` with it.
+  conftest.py          A temporary directory, the real `pytest` command and the server.
+  support_a.py         What the tests of observation and granularity share.
+  support_b.py         What the tests of fixtures share.
+  support_integrator.py  A relay that has the server refuse one request.
+  support_c.py         What the tests of peers share.
+  support_proxy.py     A forwarder between the client and the server that can break.
+  test_the_promise.py
+  test_use_it.py
+  test_principles.py
+  test_names_and_content.py
+  test_questions.py
+  test_what_the_shape_buys.py
+  test_fixtures.py
+  test_conversation.py
+  test_counterexamples.py
+  test_costs.py
+  test_limits_of_observation.py
+  test_what_is_kept.py
+```
+
+Rules the layout enforces, checked by import contracts:
+
+- Everything may import `nodes/`, and `nodes/` imports nothing else of the plugin. `nodes/models/` holds the only node types: the wire uses them, and nothing renames them.
+- `questions/` imports `observe/` and `nodes/` and nothing else, and no question imports another. It cannot see the server.
+- `observe/`, `swarm/` and `revision.py` import no other part of the plugin than `nodes/`.
+- Only `swarm/` imports `swarm/wire/`.
+- No test imports anything under `testtorrent/`.
+
+Rules no import contract can check:
+
+- All pytest hooks are in `plugin.py`. A hook calls a question with plain values (a path, a fixture's name, a test's id, an outcome) and the open scope.
+- Only `plugin.py` and `run/` read the run's options (`config.option`, `-m`, `-k`, `--deselect`, ini). A question never receives a config object.
+
+The two generated parts are rebuilt by one command, `./generate.sh`, from the server's API document, in the checkout named by `TESTMON_SERVER`. One deviation from the generator's documented use: `generate.sh` overrides two of its templates (where `api_client.mustache` looks models up, and the imports in `api.mustache`), because the generator only puts a client's models inside the client, and the node types have one definition, in `nodes/models/`, which the wire must use. It also rewrites each `const` of the document to the one-value `enum` that means the same, because the generator drops `const` and then cannot tell the branches of a `oneOf` apart. The import contracts are checked by:
+
+```sh
+docker run --rm -v "$PWD":/w:ro -w /tmp python:3.12-slim sh -c 'cp -R /w/pyproject.toml /w/testtorrent /w/tests . && pip install -q import-linter==2.5.2 && PYTHONPATH=. lint-imports'
+```
+
+The tests run in containers against a server built from the server checkout, with a store that lasts one test session:
+
+```sh
+export TESTMON_SERVER=/path/to/testmon-server
+docker compose -f tests/compose.yaml run --rm --build tests
+docker compose -f tests/compose.yaml down --volumes
+```
+
+## Check the docs
+
+Four standard tools, each in a container, from the top of the repository. The server's repository is private, so the links to its retention and conversation pages and the examples' schemas are checked against its checkout, named by `TESTMON_SERVER`.
+
+```sh
+docker run --rm -v "$PWD":/docs -w /docs python:3.12-slim sh -c 'pip install -q mkdocs-material==9.6.14 "mkdocstrings[python]==0.29.1" mkdocs-include-markdown-plugin==7.1.6 && mkdocs build --strict'
+docker run --rm -v "$PWD":/workdir davidanson/markdownlint-cli2:v0.18.1 "**/*.md"
+docker run --rm -v "$PWD":/input -v "${TESTMON_SERVER:-$PWD/../testmon-server}/docs":/server-docs:ro -w /input lycheeverse/lychee:0.25.0 --offline --include-fragments --remap 'https://github.com/firebirdai/testmon-server/blob/feat/live-graph-answers/docs/retention.md file:///server-docs/retention.md' --remap 'https://github.com/firebirdai/testmon-server/blob/feat/live-graph-answers/docs/proof-api.md file:///server-docs/proof-api.md' README.md docs
+docker run --rm -v "$PWD/docs/examples":/examples:ro -v "${TESTMON_SERVER:-$PWD/../testmon-server}/browser/openapi":/api:ro -w /tmp python:3.12-slim sh -c 'pip install -q check-jsonschema==0.33.0 && for d in /examples/*/*/; do n=$(basename $d); r="{\"\$ref\": \"file:///api/openapi.json#/components/schemas/$n\"}"; case $d in */many/*) r="{\"type\": \"array\", \"items\": $r}";; esac; echo "$r" > $n.json; check-jsonschema --schemafile $n.json $d*.json || exit 1; done'
+```

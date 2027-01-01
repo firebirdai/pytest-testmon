@@ -1,67 +1,132 @@
 [build-system]
-requires = ["setuptools", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [project]
-name = "pytest-testmon"
-authors = [
-    { name = "Tibor Arpas", email = "tibor@testmon.org" },
-]
-dynamic = ["version"]
-
-description = "selects tests affected by changed files and methods"
+name = "testtorrent"
+version = "1.0.0"
+description = "A pytest plugin that shares proof of test results."
 readme = "README.md"
 requires-python = ">=3.11"
-keywords = ["testing", "pytest", "plugin"]
-license = { text = "MIT" }
-classifiers = [
-    "Development Status :: 4 - Beta",
-    "Intended Audience :: Developers",
-    "Operating System :: POSIX",
-    "Operating System :: Microsoft :: Windows",
-    "Operating System :: MacOS :: MacOS X",
-    "Topic :: Software Development :: Testing",
-    "Topic :: Software Development :: Libraries",
-    "Topic :: Utilities",
-    "Programming Language :: Python",
-    "Framework :: Pytest",
-]
 dependencies = [
-    "pytest<10,>=5",
-    "packaging>=20",
-    "coverage>=6,<8",
-    "urllib3>=2.7,<3",
+    "pydantic>=2.11",
+    "pytest>=8.1",
+    "python-dateutil>=2.8.2",
+    "typing-extensions>=4.12",
+    "urllib3>=2.1,<3",
 ]
-
-[project.optional-dependencies]
-telemetry = ["opentelemetry-sdk>=1.30,<2", "opentelemetry-exporter-otlp-proto-http>=1.30,<2"]
-
-[project.urls]
-Homepage = "https://testmon.org"
-Source = "https://github.com/tarpas/pytest-testmon"
 
 [project.entry-points.pytest11]
-pytest-testmon = "testmon.pytest_testmon"
+testtorrent = "testtorrent.plugin"
 
-[tool.setuptools]
-packages = ["testmon"]
+[tool.hatch.build.targets.wheel]
+packages = ["testtorrent"]
 
-[tool.setuptools.dynamic]
-version = {attr = "testmon.TESTMON_VERSION"}
+[tool.importlinter]
+root_packages = ["testtorrent", "tests"]
 
-# Development dependencies, managed by uv: `uv sync` then `uv run pytest` / `uv run tox`.
-[dependency-groups]
-dev = [
-    "pytest==9.0.3",
-    "pytest-cov",
-    "pytest-xdist",
-    "pytest-mock",
-    "ruff",
-    "tox",
-    "tox-gh-actions",
-    "pre-commit",
-    { include-group = "selector" },
+[[tool.importlinter.contracts]]
+name = "nodes imports no other part"
+type = "forbidden"
+source_modules = [
+    "testtorrent.nodes",
 ]
-selector = [
-    "pytest-testmon-stable @ https://github.com/tarpas/pytest-testmon/releases/download/v2.4.3b4/pytest_testmon_stable-2.4.3b4%2Bstable-py3-none-any.whl",
+forbidden_modules = [
+    "testtorrent.plugin",
+    "testtorrent.revision",
+    "testtorrent.run",
+    "testtorrent.questions",
+    "testtorrent.observe",
+    "testtorrent.swarm",
+]
+
+[[tool.importlinter.contracts]]
+name = "questions see only observe and nodes"
+type = "forbidden"
+source_modules = [
+    "testtorrent.questions",
+]
+forbidden_modules = [
+    "testtorrent.plugin",
+    "testtorrent.revision",
+    "testtorrent.run",
+    "testtorrent.swarm",
+]
+
+[[tool.importlinter.contracts]]
+name = "no question imports another"
+type = "independence"
+modules = [
+    "testtorrent.questions.split",
+    "testtorrent.questions.bind",
+    "testtorrent.questions.imports",
+    "testtorrent.questions.discover",
+    "testtorrent.questions.set_up",
+    "testtorrent.questions.call",
+    "testtorrent.questions.clean_up",
+    "testtorrent.questions.test",
+]
+
+[[tool.importlinter.contracts]]
+name = "observe and revision see only nodes"
+type = "forbidden"
+source_modules = [
+    "testtorrent.observe",
+    "testtorrent.revision",
+]
+forbidden_modules = [
+    "testtorrent.plugin",
+    "testtorrent.run",
+    "testtorrent.questions",
+    "testtorrent.swarm",
+]
+
+[[tool.importlinter.contracts]]
+name = "revision does not observe"
+type = "forbidden"
+source_modules = [
+    "testtorrent.revision",
+]
+forbidden_modules = [
+    "testtorrent.observe",
+]
+
+[[tool.importlinter.contracts]]
+name = "swarm sees only nodes"
+type = "forbidden"
+source_modules = [
+    "testtorrent.swarm",
+]
+forbidden_modules = [
+    "testtorrent.plugin",
+    "testtorrent.revision",
+    "testtorrent.run",
+    "testtorrent.questions",
+    "testtorrent.observe",
+]
+
+[[tool.importlinter.contracts]]
+name = "only swarm imports the wire"
+type = "forbidden"
+source_modules = [
+    "testtorrent.plugin",
+    "testtorrent.revision",
+    "testtorrent.run",
+    "testtorrent.nodes",
+    "testtorrent.questions",
+    "testtorrent.observe",
+]
+forbidden_modules = [
+    "testtorrent.swarm.wire",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "no test imports the plugin"
+type = "forbidden"
+source_modules = [
+    "tests",
+]
+forbidden_modules = [
+    "testtorrent",
 ]
