@@ -1,3 +1,0 @@
-[
-{"id": "0950c93f5d786001d4ff507455ad25a734a29bd564b0ec8404b55e77b213bd86", "node": {"kind": "observation", "value": {"attempt": "3f2b1c9a-5d0e-4a61-9b7e-2c8d4e6f8a10", "generation": 1, "outcome": "pass"}, "edges": [{"role": "dependencies", "target": "5f5115064bc8fa782ca510403475efaa31e338a7b47420499e1d3b23a980230a"}, {"role": "output:verdict", "target": "44d3b59464d7c16755a89084fe2734a71ee25bc228484debac38ba802a19d1c6"}, {"role": "question", "target": "48d7818b601d85ca3c4cabdabb30396019cb6133acf666139a28f5eea2a6f16a"}]}}
-]

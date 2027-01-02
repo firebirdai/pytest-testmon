@@ -1,7 +1,0 @@
-[
-{"id": "d347cdce51ab6a3f6f710eaf3851b87cc209165798f8b8be43838a865b3763b4", "node": {"kind": "question", "value": {"rule": "bind.process", "ruleVersion": "1", "phase": "setup", "parameters": {"slot": "env:CURRENCY"}, "outputs": {"value": "digest"}}, "edges": []}},
-{"id": "eb2c3de09b62f552bb5637f3815c3f97f06f9f9390438ba22b26f25bbdbb4eb0", "node": {"kind": "answer", "value": {"output": "value", "type": "digest", "digest": "55c96b100c01dbb0bbbda391cda222206b6e7cf841ce8717e0567fb7e9d33c94"}, "edges": []}},
-{"id": "3cf1ebdf9b328083add6906c381b62ddf5b01a8975bfc2381ba5606d1f2697e5", "node": {"kind": "question", "value": {"rule": "bind.process", "ruleVersion": "1", "phase": "setup", "parameters": {"slot": "package:pytest"}, "outputs": {"value": "digest"}}, "edges": []}},
-{"id": "99b2e748aa1140779d4b8e1b6eaa5254ecea1512975c6ab6ca8ff70a194892ee", "node": {"kind": "answer", "value": {"output": "value", "type": "digest", "digest": "f59c901c32636bb86be2c2a25a120c266637738d32702dd6e5b1e846a0ea9182"}, "edges": []}},
-{"id": "085333668037840f75509fec9049966ca10e00365a653d3cf6936087e62f9478", "node": {"kind": "group", "value": {"purpose": "dependencies", "count": 0}, "edges": []}}
-]

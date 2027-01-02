@@ -4,129 +4,16 @@ build-backend = "hatchling.build"
 
 [project]
 name = "testtorrent"
-version = "1.0.0"
-description = "A pytest plugin that shares proof of test results."
-readme = "README.md"
-requires-python = ">=3.11"
-dependencies = [
-    "pydantic>=2.11",
-    "pytest>=8.1",
-    "python-dateutil>=2.8.2",
-    "typing-extensions>=4.12",
-    "urllib3>=2.1,<3",
-]
+version = "0.1.0"
+requires-python = ">=3.11,<3.13"
+# httpx2: what the generated proof package imports.
+dependencies = ["pytest>=8", "coverage", "pytest-testmon==2.4.3b4", "httpx", "httpx2", "attrs", "python-dateutil"]
+
+[project.scripts]
+testtorrent-job = "testtorrent.job:cli"
 
 [project.entry-points.pytest11]
-testtorrent = "testtorrent.plugin"
+testtorrent = "testtorrent.schedule.plugin"
 
 [tool.hatch.build.targets.wheel]
-packages = ["testtorrent"]
-
-[tool.importlinter]
-root_packages = ["testtorrent", "tests"]
-
-[[tool.importlinter.contracts]]
-name = "nodes imports no other part"
-type = "forbidden"
-source_modules = [
-    "testtorrent.nodes",
-]
-forbidden_modules = [
-    "testtorrent.plugin",
-    "testtorrent.revision",
-    "testtorrent.run",
-    "testtorrent.questions",
-    "testtorrent.observe",
-    "testtorrent.swarm",
-]
-
-[[tool.importlinter.contracts]]
-name = "questions see only observe and nodes"
-type = "forbidden"
-source_modules = [
-    "testtorrent.questions",
-]
-forbidden_modules = [
-    "testtorrent.plugin",
-    "testtorrent.revision",
-    "testtorrent.run",
-    "testtorrent.swarm",
-]
-
-[[tool.importlinter.contracts]]
-name = "no question imports another"
-type = "independence"
-modules = [
-    "testtorrent.questions.split",
-    "testtorrent.questions.bind",
-    "testtorrent.questions.imports",
-    "testtorrent.questions.discover",
-    "testtorrent.questions.set_up",
-    "testtorrent.questions.call",
-    "testtorrent.questions.clean_up",
-    "testtorrent.questions.test",
-]
-
-[[tool.importlinter.contracts]]
-name = "observe and revision see only nodes"
-type = "forbidden"
-source_modules = [
-    "testtorrent.observe",
-    "testtorrent.revision",
-]
-forbidden_modules = [
-    "testtorrent.plugin",
-    "testtorrent.run",
-    "testtorrent.questions",
-    "testtorrent.swarm",
-]
-
-[[tool.importlinter.contracts]]
-name = "revision does not observe"
-type = "forbidden"
-source_modules = [
-    "testtorrent.revision",
-]
-forbidden_modules = [
-    "testtorrent.observe",
-]
-
-[[tool.importlinter.contracts]]
-name = "swarm sees only nodes"
-type = "forbidden"
-source_modules = [
-    "testtorrent.swarm",
-]
-forbidden_modules = [
-    "testtorrent.plugin",
-    "testtorrent.revision",
-    "testtorrent.run",
-    "testtorrent.questions",
-    "testtorrent.observe",
-]
-
-[[tool.importlinter.contracts]]
-name = "only swarm imports the wire"
-type = "forbidden"
-source_modules = [
-    "testtorrent.plugin",
-    "testtorrent.revision",
-    "testtorrent.run",
-    "testtorrent.nodes",
-    "testtorrent.questions",
-    "testtorrent.observe",
-]
-forbidden_modules = [
-    "testtorrent.swarm.wire",
-]
-allow_indirect_imports = true
-
-[[tool.importlinter.contracts]]
-name = "no test imports the plugin"
-type = "forbidden"
-source_modules = [
-    "tests",
-]
-forbidden_modules = [
-    "testtorrent",
-]
+packages = ["src/testtorrent"]
