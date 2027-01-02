@@ -81,15 +81,15 @@ for f in tests/schedule/test_*.py tests/proof/test_*.py tests/environment/test_*
   } >"$OUT/tests/$n.html"
 done
 
-# Sentences B, C, F, K and M, each with the tests named after it.
+# Sentences B, C, F, K, M and N, each with the tests named after it.
 {
   printf '# Sentences and their tests\n\n[Start](index.html). A test belongs to a sentence by its name (`test_b4_...`). The link shows that the test exists, not that it passed in this build.\n'
-  for set in "B:swarm.md:swarm" "C:collection.md:collection" "F:collection.md:collection" "K:claims.md:claims" "M:memory.md:memory"; do
+  for set in "B:swarm.md:swarm" "C:collection.md:collection" "F:collection.md:collection" "K:claims.md:claims" "M:memory.md:memory" "N:processes.md:processes"; do
     IFS=: read -r letter file _ <<<"$set"
     last=$(grep -oE "^(- )?$letter[0-9]+" "$D/$file" | sed 's/^- //' | tail -1)
     printf '\n## %s1 to %s, from `docs/design/%s`\n\n| # | Sentence | Test |\n|---|---|---|\n' "$letter" "$last" "$file"
     grep -E "^(- )?$letter[0-9]+\. " "$D/$file" | sed 's/^- //' | while IFS= read -r line; do
-      id=${line%%.*}; text=${line#*. }; low=$(printf '%s' "$id" | tr 'BCFKM' 'bcfkm')
+      id=${line%%.*}; text=${line#*. }; low=$(printf '%s' "$id" | tr 'BCFKMN' 'bcfkmn')
       links=
       while IFS=: read -r test_file test_name; do
         [ -n "$test_file" ] || continue

@@ -32,6 +32,10 @@ What the client does not catch, where it departs from the documented way, and wh
 - A worker with the plugin keeps about 2.7 KB per test (traced; 3.2 KB in a second run), of which plain pytest keeps 2.1 KB. The target is set against pytest-testmon alone, so growth of the plugin below testmon's own would not fail the test (sentence M1). Measured January 2027.
 - testmon itself keeps about 6.2 KB per test when run alone with `--testmon` (a 1,000-test toy file).
 
+## Processes a test starts
+
+- A process started by a test does not take part in the job: it sees none of the job's settings (sentence N1). The first pytest run of a process takes them out of its environment, so a second `pytest.main` in the same process, or the plugin loaded again there, runs as plain pytest. `python -m testtorrent.job` keeps its own environment and hands the settings to every pass.
+
 ## Claims
 
 - **A test with no record is claimed under one fixed key** (`unrecorded` in place of a fingerprint). Jobs on different versions of the code therefore hold each other off for a new test.
@@ -39,7 +43,6 @@ What the client does not catch, where it departs from the documented way, and wh
 - The claim is released just before the verdict is published, so another job asking in that gap can run the test again (read from the code, not measured).
 - A test that skips itself publishes nothing, so every pass and every job runs it again.
 - A failing pass ends the job; tests still held elsewhere are not waited for (by design, sentence K5).
-- No test reads the claim-length setting.
 
 ## Not yet proven
 

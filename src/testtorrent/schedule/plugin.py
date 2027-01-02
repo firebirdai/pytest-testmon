@@ -1,10 +1,7 @@
 """The pytest hooks that order, skip, run and publish tests; without a store address none are registered."""
 
-import os
 import platform
 import random
-import uuid
-from functools import cached_property
 from pathlib import Path
 
 import pytest
@@ -17,49 +14,43 @@ from testtorrent.selection_testmon import Selection
 
 from .asking import Asking
 from .collection import Decision, Recorder, name_of_collection
+from .settings import Settings, take_settings
 from .shared import Deps, encode, name_of
 from .store import Store
 from .whole_file import WholeFile, failed_proofs, name_of_all_passed
 
-STORE, KEY_FILE, JOB = "TESTTORRENT_STORE", "TESTTORRENT_API_KEY_FILE", "TESTTORRENT_JOB"
 _BY_PROOF = "by proof"
 _HELD = "held elsewhere"
 _PROPERTIES: dict[str, tuple[str, str]] = {}  # one tuple per reason, shared by every report
 _UNRECORDED = "unrecorded"  # the claim key of a test with no fingerprint yet
-# SHORTCUT: one claim length for every test; a longer test may run twice. Upgrade: length from its recorded duration.
-_CLAIM_SECONDS = int(os.environ.get("TESTTORRENT_CLAIM_SECONDS", "600"))
 WORK_REMAINS = 75  # a pass left tests to the jobs that hold them
 
 
-@pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_load_initial_conftests(early_config):
-    """Register the controller or the worker hooks, only when a store address is set."""
-    address = os.environ.get(STORE)
-    if not address:
-        return (yield)
-    worker = "PYTEST_XDIST_WORKER" in os.environ
-    options = early_config.known_args_namespace
-    if not worker and (getattr(options, "numprocesses", None) or getattr(options, "dist", "no") != "no"):
-        early_config.pluginmanager.register(Controller(address), "testtorrent-controller")
-        return (yield)
-    if worker:
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    """Register the controller or the run hooks, only in a process that is part of a job."""
+    given = getattr(config, "workerinput", None)
+    # A worker is handed the settings; any other process takes them from its environment, once.
+    settings = take_settings() if given is None else given.get("testtorrent_settings")
+    if settings is None:
+        return
+    option = config.option
+    if given is None and (getattr(option, "numprocesses", None) or getattr(option, "dist", "no") != "no"):
+        config.pluginmanager.register(Controller(settings), "testtorrent-controller")
+        return
+    if given is not None:
         # An xdist worker starts `uname` and `file` to describe itself. Both answers are cached,
         # so asking first keeps that start out of the shared window.
         platform.platform()
         platform.processor()
-    early_config.pluginmanager.register(Run(early_config, address), "testtorrent-run")
-    return (yield)
+    config.pluginmanager.register(Run(config, settings), "testtorrent-run")
 
 
-def _key() -> str:
+def _key(key_file: str) -> str:
     try:
-        return Path(os.environ[KEY_FILE]).read_text().strip()
-    except (KeyError, OSError, ValueError):
+        return Path(key_file).read_text().strip()
+    except (OSError, ValueError):
         return ""  # the store refuses, and every test runs
-
-
-def _new_job() -> str:
-    return os.environ.get(JOB) or uuid.uuid4().hex
 
 
 class Report:
@@ -99,7 +90,7 @@ class Report:
     def _decide(self, config, job: str) -> None:
         if config.option.collectonly:
             return
-        decision = Decision(config, self.address, _key(), job)
+        decision = Decision(config, self.settings["address"], _key(self.settings["key_file"]), job)
         self.left_out, self.collection_line = decision.decide()
         self._count(decision.store)
 
@@ -141,10 +132,10 @@ class Report:
 
 class Controller(Report):
     """The process that hands out tests under xdist: decides the files once and sums the counts."""
-    def __init__(self, address: str):
+    def __init__(self, settings: Settings):
         super().__init__()
-        self.address = address
-        self.job = _new_job()
+        self.settings = settings
+        self.job = settings["job"]
         self.config = None
         self.decided = False
 
@@ -165,7 +156,7 @@ class Controller(Report):
     @pytest.hookimpl(optionalhook=True)
     def pytest_configure_node(self, node):
         """Give each worker the job name and the files to leave out."""
-        node.workerinput["testtorrent_job"] = self.job
+        node.workerinput["testtorrent_settings"] = dict(self.settings)
         if not self.decided:  # once per job: every worker must collect the same tests
             self.decided = True
             self._decide(self.config, self.job)
@@ -194,11 +185,12 @@ class Controller(Report):
 class Run(Asking, Report):
     """One process that executes tests: its own selection and client."""
 
-    def __init__(self, config, address: str):
+    def __init__(self, config, settings: Settings):
         Asking.__init__(self)
         Report.__init__(self)
         self.config = config
-        self.address = address
+        self.settings = settings
+        self.job = settings["job"]
         self.root = str(config.rootpath)
         self.recorder = Recorder(config)
         self.whole_file = WholeFile()
@@ -208,11 +200,6 @@ class Run(Asking, Report):
         self._started = False
         self._claimed: list[tuple[str, str]] = []  # the keys of the test now running
         self._failed = self._skipped = False
-
-    @cached_property
-    def job(self) -> str:
-        """The run's one name: the controller's in a worker, else made once."""
-        return getattr(self.config, "workerinput", {}).get("testtorrent_job") or _new_job()
 
     # collection
 
@@ -252,7 +239,7 @@ class Run(Asking, Report):
         order = sorted(files)
         random.Random(job).shuffle(order)  # each job its own order; a file stays whole
         items[:] = [item for path in order for item in files[path]]
-        self.store = Store(self.address, _key(), job)
+        self.store = Store(self.settings["address"], _key(self.settings["key_file"]), job)
 
     def pytest_collection_finish(self, session):
         """Publish collection proofs; each test is asked about only just before it runs."""
@@ -296,7 +283,7 @@ class Run(Asking, Report):
         self._ask([test])
         reason = self._reason(test)
         keys = [(test, f) for f in self.fingerprints.get(test) or [_UNRECORDED]]
-        if reason != _BY_PROOF and not self.store.claim(keys, _CLAIM_SECONDS):
+        if reason != _BY_PROOF and not self.store.claim(keys, self.settings["claim_seconds"]):
             reason = _HELD  # another job is running it: leave it, remember nothing
         self._reason_now = reason
         self._proved_now = reason == _BY_PROOF
