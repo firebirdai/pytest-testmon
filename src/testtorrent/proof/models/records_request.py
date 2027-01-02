@@ -14,20 +14,19 @@ T = TypeVar("T", bound="RecordsRequest")
 @_attrs_define
 class RecordsRequest:
     """
+    Example:
+        {'tests': ['tests/test_cart.py::test_total'], 'shared': ['h1']}
+
     Attributes:
-        job (str):
         tests (list[str]):
         shared (list[str] | Unset): Hashes of shared parts the caller does not hold yet.
     """
 
-    job: str
     tests: list[str]
     shared: list[str] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        job = self.job
-
         tests = self.tests
 
         shared: list[str] | Unset = UNSET
@@ -38,7 +37,6 @@ class RecordsRequest:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "job": job,
                 "tests": tests,
             }
         )
@@ -50,14 +48,11 @@ class RecordsRequest:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         d = dict(src_dict)
-        job = d.pop("job")
-
         tests = cast(list[str], d.pop("tests"))
 
         shared = cast(list[str], d.pop("shared", UNSET))
 
         records_request = cls(
-            job=job,
             tests=tests,
             shared=shared,
         )

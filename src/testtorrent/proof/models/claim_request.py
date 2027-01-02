@@ -16,22 +16,22 @@ T = TypeVar("T", bound="ClaimRequest")
 @_attrs_define
 class ClaimRequest:
     """
+    Example:
+        {'holder': 'worker-1', 'ttl_seconds': 60, 'questions': [{'test': 'tests/test_cart.py::test_total',
+            'fingerprint': 'f1'}]}
+
     Attributes:
-        job (str):
         holder (str):
         ttl_seconds (int): How long the claim lasts. 0 releases a claim this holder has.
         questions (list[Question]):
     """
 
-    job: str
     holder: str
     ttl_seconds: int
     questions: list[Question]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        job = self.job
-
         holder = self.holder
 
         ttl_seconds = self.ttl_seconds
@@ -45,7 +45,6 @@ class ClaimRequest:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "job": job,
                 "holder": holder,
                 "ttl_seconds": ttl_seconds,
                 "questions": questions,
@@ -59,8 +58,6 @@ class ClaimRequest:
         from ..models.question import Question
 
         d = dict(src_dict)
-        job = d.pop("job")
-
         holder = d.pop("holder")
 
         ttl_seconds = d.pop("ttl_seconds")
@@ -73,7 +70,6 @@ class ClaimRequest:
             questions.append(questions_item)
 
         claim_request = cls(
-            job=job,
             holder=holder,
             ttl_seconds=ttl_seconds,
             questions=questions,

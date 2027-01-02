@@ -3,7 +3,7 @@
 import subprocess
 import sys
 
-from testtorrent.schedule.plugin import WORK_REMAINS
+from testtorrent.schedule.controller import WORK_REMAINS
 
 # SHORTCUT: a claim lasts at most an hour, so a pass every second ends well inside this. Upgrade: none needed.
 _MOST_PASSES = 3600

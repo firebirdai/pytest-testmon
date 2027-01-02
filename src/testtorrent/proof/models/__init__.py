@@ -7,7 +7,6 @@ from .claim_request import ClaimRequest
 from .claim_response import ClaimResponse
 from .problem import Problem
 from .proof import Proof
-from .proof_always_run_reason import ProofAlwaysRunReason
 from .proof_verdict import ProofVerdict
 from .publish_request import PublishRequest
 from .publish_request_shared import PublishRequestShared
@@ -25,7 +24,6 @@ __all__ = (
     "ClaimResponse",
     "Problem",
     "Proof",
-    "ProofAlwaysRunReason",
     "ProofVerdict",
     "PublishRequest",
     "PublishRequestShared",

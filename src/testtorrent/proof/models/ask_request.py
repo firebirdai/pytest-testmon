@@ -16,18 +16,17 @@ T = TypeVar("T", bound="AskRequest")
 @_attrs_define
 class AskRequest:
     """
+    Example:
+        {'questions': [{'test': 'tests/test_cart.py::test_total', 'fingerprint': 'f1'}]}
+
     Attributes:
-        job (str):
         questions (list[Question]):
     """
 
-    job: str
     questions: list[Question]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        job = self.job
-
         questions = []
         for questions_item_data in self.questions:
             questions_item = questions_item_data.to_dict()
@@ -37,7 +36,6 @@ class AskRequest:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "job": job,
                 "questions": questions,
             }
         )
@@ -49,8 +47,6 @@ class AskRequest:
         from ..models.question import Question
 
         d = dict(src_dict)
-        job = d.pop("job")
-
         questions = []
         _questions = d.pop("questions")
         for questions_item_data in _questions:
@@ -59,7 +55,6 @@ class AskRequest:
             questions.append(questions_item)
 
         ask_request = cls(
-            job=job,
             questions=questions,
         )
 

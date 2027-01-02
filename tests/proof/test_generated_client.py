@@ -69,11 +69,11 @@ def base_url(tmp_path):
 def test_ask_claim_publish(base_url):
     question = Question(test="t", fingerprint="f")
     with AuthenticatedClient(base_url=base_url, token="test-key", prefix="", auth_header_name="X-Api-Key") as client:
-        before = ask.sync(client=client, body=AskRequest(job="j", questions=[question]))
+        before = ask.sync(client=client, body=AskRequest(questions=[question]))
         assert isinstance(before, AskResponse)
         assert before.answers == [Answer.UNKNOWN]
 
-        claimed = claim.sync(client=client, body=ClaimRequest(job="j", holder="h", ttl_seconds=60, questions=[question]))
+        claimed = claim.sync(client=client, body=ClaimRequest(holder="h", ttl_seconds=60, questions=[question]))
         assert isinstance(claimed, ClaimResponse)
         assert claimed.granted == [True]
 
@@ -82,6 +82,6 @@ def test_ask_claim_publish(base_url):
         assert isinstance(published, PublishResponse)
         assert (published.added, published.present) == (1, 0)
 
-        after = ask.sync(client=client, body=AskRequest(job="j", questions=[question]))
+        after = ask.sync(client=client, body=AskRequest(questions=[question]))
         assert isinstance(after, AskResponse)
         assert after.answers == [Answer.PASSED]

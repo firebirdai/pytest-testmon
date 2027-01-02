@@ -120,16 +120,13 @@ def test_f8_when_a_test_fails_the_files_all_passed_name_is_published_failed_and_
         assert result.uncollected() == (0, 0) and result.executed == 1, result.out
 
 
-def test_f9_under_dist_load_a_split_file_gets_no_all_passed_proof(project, store):
+def test_f9_under_dist_load_a_split_file_gets_its_all_passed_proof(project, store):
     project.write(test_a="import lib\n" + "".join(f"\ndef test_{i}():\n    assert lib.one() == 1\n" for i in range(8)))
     project.run("-n", "2", "--dist", "load")
-    assert published(store) == []
-    store.requests.clear()
+    [proof] = published(store)
+    assert len(json.loads(proof["record"])["tests"]) == 8
     result = project.run("-n", "2", "--dist", "load")
-    assert result.uncollected() == (0, 0) and (result.executed, result.proved) == (0, 8), result.out
-    assert published(store) == []
-    carried = [b["tests"] for p, b, _ in store.requests if p == "/records" and any("::test_" in t for t in b["tests"])]
-    assert len(carried) == 8 and all(len(tests) == 1 for tests in carried), carried
+    assert result.uncollected() == (1, 8), result.out
 
 
 class Proved:
@@ -197,6 +194,24 @@ def test_f7_without_a_current_all_passed_proof_nothing_is_asked_per_test_before_
     store.requests.clear()
     result = project.run()
     assert result.uncollected() == (0, 0) and (result.executed, result.proved) == (0, 2), result.out
-    sent = [(p, [t for t in b["tests"]]) for p, b, _ in store.requests if p == "/records"]
-    assert [tests for _, tests in sent[1:]] == [[ONE], [TWO]], sent
-    assert A in sent[0][1] and ONE not in sent[0][1]
+    sent = [b["tests"] for p, b, _ in store.requests if p == "/records"]
+    # After the decision, per test only: the workers' requests (the controller reads a finished file's records too).
+    assert [b["tests"] for p, b, _ in store.sent_by("worker") if p == "/records"] == [[ONE], [TWO]], sent
+    assert A in sent[0] and ONE not in sent[0]
+
+
+def test_f8_when_the_files_records_cannot_be_read_the_tests_failure_is_still_published(project, store):
+    project.write(test_a=FLAKY)
+    project.run()
+    (project.root / "flag").write_text("")
+    store.override = "unknown"
+
+    def refuse(path, body):
+        if path == "/records" and body["tests"] == [A]:
+            store.fail = 1
+
+    store.on_request = refuse
+    store.requests.clear()
+    assert project.run().code == 1
+    sent = [(p["test"], p["verdict"]) for path, body, _ in store.requests if path == "/publish" for p in body["proofs"]]
+    assert (TWO, "failed") in sent, sent

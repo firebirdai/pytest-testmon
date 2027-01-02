@@ -2,8 +2,6 @@
 
 import json
 
-from conftest import FakeStore
-
 FIRST, LAST = 200, 1000  # smaller than M1's 1,000 and 10,000, to keep this file under a minute
 
 # Measures inside the run: traced bytes and the size of every container the plugin object reaches.
@@ -21,7 +19,9 @@ def walk(value, name, sizes, done):
     if isinstance(value, (dict, list, set, collections.deque)):
         sizes[name] = len(value)
     elif type(value).__module__.startswith("testtorrent"):
-        for key, inner in getattr(value, "__dict__", {}).items():
+        slots = [s for cls in type(value).__mro__ for s in getattr(cls, "__slots__", ())]
+        held = getattr(value, "__dict__", {}) | {s: getattr(value, s) for s in slots if hasattr(value, s)}
+        for key, inner in held.items():
             walk(inner, name + "." + key, sizes, done)
 
 
@@ -87,24 +87,34 @@ def test_m3_a_worker_asks_about_a_test_only_just_before_it_runs_it(project, stor
         result = project.run(*args, "test_a.py")  # named: no collection decision, only the worker's calls
         assert result.code == 0 and result.proved == 2, result.out
         carried = [body.get("tests") or [q["test"] for q in body["questions"]]
-                   for path, body, _ in store.requests
+                   for path, body, _ in store.sent_by("worker")
                    if path == "/ask" or path == "/records" and body["tests"]]
         assert carried and all(len(tests) == 1 for tests in carried), (args, carried)
 
 
-def test_m4_with_the_store_down_the_proofs_waiting_to_be_sent_are_bounded_and_the_oldest_are_dropped():
-    from testtorrent.proof.models.proof import Proof
-    from testtorrent.proof.models.proof_verdict import ProofVerdict
-    from testtorrent.schedule.store import Store
+def test_m4_a_publish_that_fails_keeps_nothing_in_the_worker(project, store):
+    project.write(conftest="""import pytest
 
-    fake = FakeStore()
-    fake.broken.add("/publish")
-    try:
-        store = Store(fake.url, "test-key", "job")
-        for i in range(2500):
-            store.publish(Proof(str(i), ProofVerdict.PASSED, fingerprint="f"))
-        fake.broken.clear()
-        store.flush(last=True)
-        assert sorted(int(test) for test, _ in fake.verdicts) == list(range(1500, 2500))
-    finally:
-        fake.server.shutdown()
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_logfinish(nodeid):
+    worker = CONFIG.pluginmanager.get_plugin("testtorrent-run")
+    open("held", "a").write(f"{worker.in_hand is None}\\n")
+
+def pytest_configure(config):
+    global CONFIG
+    CONFIG = config
+""")
+    refused = []
+
+    def refuse(path, body):
+        if path == "/publish" and any(p["test"] == "test_a.py::test_one" for p in body["proofs"]):
+            refused.append(body)
+            store.fail = 1
+
+    store.on_request = refuse
+    result = project.run("test_a.py")
+    assert result.code == 0 and result.executed == 2 and "store unreachable" in result.out, result.out
+    assert (project.root / "held").read_text().split() == ["True", "True"]
+    assert len(refused) == 1  # not sent again
+    assert [k for k in store.verdicts if k[0] == "test_a.py::test_one"] == []
+    assert [k for k in store.held() if k[0] == "test_a.py::test_one"]  # it expires by itself

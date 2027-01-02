@@ -97,8 +97,10 @@ def test_b6_a_verdict_is_published_before_the_next_tests_question_is_asked(proje
     project.run("test_a.py")
     calls = [(path, [x["test"] for x in body.get("questions", body.get("proofs")) if not x["test"].endswith("::<all passed>")])
              for path, body, _ in store.requests if path != "/records"]
-    assert calls == [("/publish", ["test_a.py::<collected>"]), ("/ask", [ONE]), ("/claim", [ONE]), ("/claim", [ONE]), ("/publish", [ONE]),
-                     ("/ask", [TWO]), ("/claim", [TWO]), ("/claim", [TWO]), ("/publish", [TWO])]
+    calls = [(path, names) for path, names in calls if names]  # the file's proof is a publish of its own
+    # Publishing releases the claim on the same key: no release call (docs/design/roles.md, rule L7).
+    assert calls == [("/publish", ["test_a.py::<collected>"]), ("/ask", [ONE]), ("/claim", [ONE]), ("/publish", [ONE]),
+                     ("/ask", [TWO]), ("/claim", [TWO]), ("/publish", [TWO])]
 
 
 def test_b7_a_wire_error_runs_the_test_and_the_job_carries_on(project, store):
@@ -129,7 +131,7 @@ def test_b10_one_run_has_one_job_name_with_or_without_workers_whether_or_not_tes
         for env in ({}, {"TESTTORRENT_JOB": "named"}):
             store.requests.clear()
             result = project.run(*args, **env)
-            names = {body["job"] for _, body, _ in store.requests}
+            names = {body.get("holder", body.get("job")) for _, body, _ in store.requests} - {None}  # a claim and a publish name it
             assert len(names) == 1 and (not env or names == {"named"}), (args, env, names, result.out)
 
 

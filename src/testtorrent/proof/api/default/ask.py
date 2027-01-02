@@ -68,7 +68,8 @@ def sync_detailed(
     """Is each fingerprint proved?
 
     Args:
-        body (AskRequest):
+        body (AskRequest):  Example: {'questions': [{'test': 'tests/test_cart.py::test_total',
+            'fingerprint': 'f1'}]}.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -97,7 +98,8 @@ def sync(
     """Is each fingerprint proved?
 
     Args:
-        body (AskRequest):
+        body (AskRequest):  Example: {'questions': [{'test': 'tests/test_cart.py::test_total',
+            'fingerprint': 'f1'}]}.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -121,7 +123,8 @@ async def asyncio_detailed(
     """Is each fingerprint proved?
 
     Args:
-        body (AskRequest):
+        body (AskRequest):  Example: {'questions': [{'test': 'tests/test_cart.py::test_total',
+            'fingerprint': 'f1'}]}.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -148,7 +151,8 @@ async def asyncio(
     """Is each fingerprint proved?
 
     Args:
-        body (AskRequest):
+        body (AskRequest):  Example: {'questions': [{'test': 'tests/test_cart.py::test_total',
+            'fingerprint': 'f1'}]}.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

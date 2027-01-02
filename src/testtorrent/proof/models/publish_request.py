@@ -19,6 +19,10 @@ T = TypeVar("T", bound="PublishRequest")
 @_attrs_define
 class PublishRequest:
     """
+    Example:
+        {'job': 'job-1', 'proofs': [{'test': 'tests/test_cart.py::test_total', 'fingerprint': 'f1', 'verdict': 'passed',
+            'record': 'r1'}], 'shared': {'h1': 'common'}}
+
     Attributes:
         job (str):
         proofs (list[Proof]):

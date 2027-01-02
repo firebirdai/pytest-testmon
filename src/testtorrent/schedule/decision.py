@@ -14,8 +14,8 @@ from testtorrent.proof.models.proof import Proof
 from testtorrent.proof.models.proof_verdict import ProofVerdict
 from testtorrent.selection_testmon import Selection
 
+from .records import name_of_all_passed
 from .store import Store
-from .whole_file import name_of_all_passed
 
 # A record holds a file's whole union: fewer per request than the contract allows keeps a reply small.
 _FILES_PER_REQUEST = 500
@@ -24,55 +24,6 @@ _FILES_PER_REQUEST = 500
 def name_of_collection(path: str) -> str:
     """The name under which collecting a test file is proved."""
     return f"{path}::<collected>"
-
-
-class Recorder:
-    """What this process collected, file by file, before any deselection."""
-
-    def __init__(self, config):
-        self.config = config
-        self.ids: dict[str, list[str]] = {}
-        self.whole: set[str] = set()
-        self.broken: set[str] = set()
-
-    def forget(self) -> None:
-        """Drop what was collected, once its proofs are made."""
-        self.ids.clear()
-        self.whole.clear()
-        self.broken.clear()
-
-    def item(self, item) -> None:
-        """Note one collected test id."""
-        self.ids.setdefault(item.nodeid.split("::")[0], []).append(item.nodeid)
-
-    def report(self, report) -> None:
-        """Note whether a file was collected whole or failed."""
-        path = report.nodeid.split("::")[0]
-        if not path.endswith(".py"):
-            return
-        if report.failed:
-            self.broken.add(path)
-        elif report.passed and report.nodeid == path:
-            self.whole.add(path)
-
-    def proofs(self, selection: Selection) -> list[Proof]:
-        """The collection proofs to publish for the files seen."""
-        if self.config.getoption("lf", False):  # --lf collects a part of a file
-            return []
-        narrowed = [Path(self.config.invocation_params.dir, a.split("::")[0]) for a in self.config.args if "::" in a]
-        found = []
-        for path in sorted(self.whole | self.broken):
-            file = self.config.rootpath / path
-            fingerprint = selection.collected(file)
-            if fingerprint is None or file in narrowed:
-                continue
-            name = name_of_collection(path)
-            if path in self.broken:
-                found.append(Proof(name, ProofVerdict("failed"), fingerprint=fingerprint))
-            elif ids := self.ids.get(path):  # a file without tests is never left out
-                body = json.dumps({"fingerprint": fingerprint, "tests": ids})
-                found.append(Proof(name, ProofVerdict("passed"), fingerprint=fingerprint, record=body))
-        return found
 
 
 def _candidates(config) -> dict[str, Path]:
@@ -98,12 +49,18 @@ def _candidates(config) -> dict[str, Path]:
     return found
 
 
+def collection_proof(path: str, content: str, ids: list[str]) -> Proof:
+    """A file collected whole: its content and the tests pytest found in it."""
+    body = json.dumps({"fingerprint": content, "tests": ids})
+    return Proof(name_of_collection(path), content, ProofVerdict("passed"), record=body)
+
+
 class Decision:
     """Which test files need no collecting, decided once, before collection. Nothing is asked per test."""
 
-    def __init__(self, config, address: str, key: str, job: str):
+    def __init__(self, config, store: Store):
         self.config = config
-        self.store = Store(address, key, job)
+        self.store = store
 
     def decide(self) -> tuple[frozenset[str], str]:
         """The files to leave out, and the line that reports them."""

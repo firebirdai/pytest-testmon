@@ -108,7 +108,8 @@ def test_10_a_failed_call_to_the_store_does_not_stop_later_publishes(project, st
     store.fail = 1
     result = project.run("test_a.py")  # named: the failed call is still one the tests need
     assert result.code == 0 and "store unreachable" in result.out, result.out
-    assert len([t for t, _ in store.verdicts if not t.endswith("::<all passed>")]) == 121  # 120 tests and the file's collection
+    # The failed call was the collection's publish: nothing is queued, so it stays unproved (docs/design/roles.md).
+    assert len([t for t, _ in store.verdicts if not t.endswith("::<all passed>")]) == 120
 
 
 def test_11_exit_code_and_pass_and_fail_counts_equal_plain_pytest(project, store, environ):
@@ -203,6 +204,7 @@ def test_19_each_verdict_is_published_as_soon_as_its_test_ends(project, store, t
     project.run()
     sizes = [len([p for p in body["proofs"] if not p["test"].endswith("::<all passed>")])
              for path, body, _ in store.requests if path == "/publish"]
+    sizes = [size for size in sizes if size]  # the file's proof is a publish of its own
     assert sizes == [1] * 121  # the file's collection, then each test
     project.write(test_a="import time\n\ndef test_quick():\n    pass\n\ndef test_slow():\n    time.sleep(4)\n")
     store.requests.clear()
@@ -210,6 +212,7 @@ def test_19_each_verdict_is_published_as_soon_as_its_test_ends(project, store, t
     project.run()
     published = [([p["test"] for p in body["proofs"] if not p["test"].endswith("::<all passed>")], at)
                  for path, body, at in store.requests if path == "/publish"]
+    published = [(names, at) for names, at in published if names]
     assert [names for names, _ in published] == [[COLLECTED], ["test_a.py::test_quick"], ["test_a.py::test_slow"]]
     assert published[1][1] - started < 3.9
 
@@ -331,9 +334,8 @@ def test_29_publish_bodies_never_exceed_8_mb():
     fake.on_request = lambda path, body: sizes.append(len(json.dumps(body).encode()))
     try:
         store = Store(fake.url, "test-key", "job")
-        for i in range(7):
-            store.queue(Proof(str(i), ProofVerdict.PASSED, fingerprint="f", record="h\n" + "x" * 3_000_000))
-        store.flush(last=True)
+        store.publish([Proof(str(i), "f", ProofVerdict.PASSED, record="h\n" + "x" * 3_000_000)
+                       for i in range(7)])
         assert len(sizes) == 4 and max(sizes) <= 8_000_000, sizes
         assert len(fake.verdicts) == 7
     finally:

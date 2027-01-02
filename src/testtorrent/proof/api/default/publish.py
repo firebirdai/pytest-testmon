@@ -43,6 +43,11 @@ def _parse_response(
 
         return response_400
 
+    if response.status_code == 503:
+        response_503 = Problem.from_dict(response.json())
+
+        return response_503
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -68,7 +73,9 @@ def sync_detailed(
     """Record finished verdicts. Repeating a publish adds nothing.
 
     Args:
-        body (PublishRequest):
+        body (PublishRequest):  Example: {'job': 'job-1', 'proofs': [{'test':
+            'tests/test_cart.py::test_total', 'fingerprint': 'f1', 'verdict': 'passed', 'record':
+            'r1'}], 'shared': {'h1': 'common'}}.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -97,7 +104,9 @@ def sync(
     """Record finished verdicts. Repeating a publish adds nothing.
 
     Args:
-        body (PublishRequest):
+        body (PublishRequest):  Example: {'job': 'job-1', 'proofs': [{'test':
+            'tests/test_cart.py::test_total', 'fingerprint': 'f1', 'verdict': 'passed', 'record':
+            'r1'}], 'shared': {'h1': 'common'}}.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -121,7 +130,9 @@ async def asyncio_detailed(
     """Record finished verdicts. Repeating a publish adds nothing.
 
     Args:
-        body (PublishRequest):
+        body (PublishRequest):  Example: {'job': 'job-1', 'proofs': [{'test':
+            'tests/test_cart.py::test_total', 'fingerprint': 'f1', 'verdict': 'passed', 'record':
+            'r1'}], 'shared': {'h1': 'common'}}.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -148,7 +159,9 @@ async def asyncio(
     """Record finished verdicts. Repeating a publish adds nothing.
 
     Args:
-        body (PublishRequest):
+        body (PublishRequest):  Example: {'job': 'job-1', 'proofs': [{'test':
+            'tests/test_cart.py::test_total', 'fingerprint': 'f1', 'verdict': 'passed', 'record':
+            'r1'}], 'shared': {'h1': 'common'}}.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

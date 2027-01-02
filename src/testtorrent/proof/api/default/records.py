@@ -68,7 +68,8 @@ def sync_detailed(
     """Every distinct record known for each test, newest first.
 
     Args:
-        body (RecordsRequest):
+        body (RecordsRequest):  Example: {'tests': ['tests/test_cart.py::test_total'], 'shared':
+            ['h1']}.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -97,7 +98,8 @@ def sync(
     """Every distinct record known for each test, newest first.
 
     Args:
-        body (RecordsRequest):
+        body (RecordsRequest):  Example: {'tests': ['tests/test_cart.py::test_total'], 'shared':
+            ['h1']}.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -121,7 +123,8 @@ async def asyncio_detailed(
     """Every distinct record known for each test, newest first.
 
     Args:
-        body (RecordsRequest):
+        body (RecordsRequest):  Example: {'tests': ['tests/test_cart.py::test_total'], 'shared':
+            ['h1']}.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -148,7 +151,8 @@ async def asyncio(
     """Every distinct record known for each test, newest first.
 
     Args:
-        body (RecordsRequest):
+        body (RecordsRequest):  Example: {'tests': ['tests/test_cart.py::test_total'], 'shared':
+            ['h1']}.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

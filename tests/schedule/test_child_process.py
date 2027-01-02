@@ -35,4 +35,4 @@ def test_n1_a_process_started_by_a_test_sees_none_of_the_jobs_settings(project, 
     assert "1 passed" in child and "testtorrent: job=" not in child and " testtorrent ===" not in child, child
     assert "test_inner" not in json.dumps([body for _, body, _ in store.requests])
     claims = [body["ttl_seconds"] for path, body, _ in store.requests if path == "/claim" and body["ttl_seconds"]]
-    assert claims and set(claims) == {60} and {body["job"] for _, body, _ in store.requests} == {"the-job"}
+    assert claims and set(claims) == {60} and {body.get("holder", body.get("job")) for _, body, _ in store.requests} - {None} == {"the-job"}  # claim, publish

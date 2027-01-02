@@ -11,6 +11,10 @@ import pytest
 KEY = "test-key"
 
 
+class Body(dict):
+    agent = ""  # who sent it
+
+
 class FakeStore:
     """Follows the server's API contract. Records every request."""
 
@@ -27,6 +31,8 @@ class FakeStore:
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                body = Body(body)
+                body.agent = self.headers.get("User-Agent", "")
                 status, reply = store.handle(self.path, body, self.headers.get("X-Api-Key"))
                 data = json.dumps(reply).encode()
                 with store.lock:
@@ -47,11 +53,11 @@ class FakeStore:
     def handle(self, path, body, key):
         with self.lock:
             self.requests.append((path, body, time.monotonic()))
+            if self.on_request:  # first: it may make this very request fail
+                self.on_request(path, body)
             if key != KEY or self.fail or path in self.broken:
                 self.fail = max(self.fail - 1, 0)
                 return 500, {"message": "no"}
-            if self.on_request:
-                self.on_request(path, body)
             if path == "/records":
                 return 200, {
                     "records": [self.records.get(t, [])[:8] for t in body["tests"]],
@@ -76,6 +82,8 @@ class FakeStore:
                 known = self.records.setdefault(proof["test"], [])
                 if "record" in proof and proof["record"] not in known:
                     known.insert(0, proof["record"])
+                if "fingerprint" in proof:  # server sentence 13: publishing releases the claim on that key
+                    self.claims.pop((proof["test"], proof["fingerprint"]), None)
                 if "fingerprint" in proof:
                     piece = proof["test"], proof["fingerprint"]
                     if self.verdicts.get(piece) != "failed":  # model rule 4: failed wins, in any order
@@ -87,6 +95,14 @@ class FakeStore:
         return [
             p for path, body, _ in self.requests if path == "/publish" for p in body["proofs"]
             if file_proofs or not p["test"].endswith("::<all passed>")]
+
+    def held(self):
+        """The claims that have not expired or been released."""
+        return [piece for piece, (_, until) in self.claims.items() if until > time.monotonic()]
+
+    def sent_by(self, role):
+        """The requests of the workers, or of the controller."""
+        return [r for r in self.requests if r[1].agent == f"testtorrent-{role}"]
 
     def count(self, path=None):
         return sum(path in (None, p) for p, _, _ in self.requests)
@@ -116,8 +132,8 @@ class Result:
     def __init__(self, code, out):
         self.code, self.out = code, out
         lines = [line for line in out.splitlines() if " executed, " in line and "by proof" in line]
-        words = lines[-1].split() if lines else ["-1", "", "-1", "", "", "-1", "", "-1"]
-        self.executed, self.proved, self.asks, self.publishes = (int(words[i]) for i in (0, 2, 5, 7))
+        words = lines[-1].split() if lines else ["-1", "", "-1"]
+        self.executed, self.proved = int(words[0]), int(words[2])
 
     def uncollected(self):
         """(files left out, tests proved without collecting), from the job's collection line."""

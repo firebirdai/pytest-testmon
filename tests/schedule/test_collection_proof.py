@@ -134,14 +134,14 @@ def test_c11_the_plugin_names_no_internal_of_the_parallel_runner():
     assert [str(p) for p in source.rglob("*.py") if banned.search(p.read_text())] == []
 
 
-def test_the_requests_and_bytes_a_job_reports_include_every_call_it_made_the_collection_decisions_too(project, store):
+def test_the_requests_the_collection_decision_reports_are_the_calls_it_made(project, store):
     project.run()  # something recorded, so the next runs decide about the collection
     for answer in (None, "unknown"):  # the file left out, then collected and run
         for args in ((), ("-n", "2")):
             store.override = answer
             store.requests.clear()
-            store.moved = 0
             result = project.run(*args)
-            words = next(l for l in result.out.splitlines() if " executed, " in l and "by proof" in l).split()
-            reported = int(words[5]) + int(words[7]) + int(words[9]), int(words[11])  # asks + publishes + records, bytes
-            assert reported == (store.count(), store.moved), (answer, args, reported, result.out)
+            reported = int(re.search(r"decide-requests=(\d+)", result.out)[1])
+            # The decision is the first thing the controller sends: its records, then its ask if it has one.
+            first = [path for path, _, _ in store.sent_by("controller")][:reported]
+            assert reported >= 1 and first == ["/records", "/ask"][:reported], (answer, args, first, result.out)
