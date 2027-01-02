@@ -1,6 +1,6 @@
 # Claims: pick up other work when a test is already held
 
-Status: BUILT 2 Jan (client claim, release, exit code 75, `python -m testtorrent.job`; server accepts a claim of 0 seconds as a release). Graded locally on the fake store only: two jobs, 1,000 tests: 1,002 from empty, 1,000 after an edit. Not yet graded on the host.
+Status: BUILT 2 Jan (client claim, release, exit code 75, `python -m testtorrent.job`; server accepts a claim of 0 seconds as a release). Graded locally on the fake store only: two jobs, 1,000 tests: 1,002 from empty, 1,000 after an edit. Not yet graded against the real server.
 
 Named deviations: a test with no record has no fingerprint before it runs, so its claim key is the fixed word `unrecorded`; a claim lasts 600 seconds unless `TESTTORRENT_CLAIM_SECONDS` says otherwise; the job releases each claim when its test ends (a claim of 0 seconds), whatever the verdict.
 

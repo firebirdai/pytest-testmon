@@ -49,4 +49,4 @@ What a test depended on, and whether that is unchanged today, is decided by pyte
 - `claim`: a job holds a test while it runs it, and releases it with a claim of 0 seconds when the test ends; another job leaves a held test alone (claims.md).
 
 ## 10. Not built
-Full-suite validation (in progress on 2 Jan 2027). Telemetry out (flaky tests, unfingerprinted tests, bytes and requests per job). `why` explanations. Versions, edges and groups held in the ledger with the store answering from a job's state (Stage B). Sharing the tracking work itself. Checks (not tests) through Cacheweld.
+Full-suite validation (in progress on 2 Jan 2027). Telemetry out (flaky tests, unfingerprinted tests, bytes and requests per job). `why` explanations. Versions, edges and groups held in the ledger with the store answering from a job's state. Sharing the tracking work itself.

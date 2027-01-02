@@ -20,7 +20,7 @@ Several jobs run plain `pytest` on the same code together, with whatever `--dist
 
 ## Layers
 `schedule` is the only layer involved. It must not read or set any internal of the parallel runner.
-Named deviation: `loadfile` re-sorts files by size unless `--no-loadscope-reorder` is given; the plugin turns that re-sort off for its own job and says so in its first line of output. Measured cost on the slice: none (88.6 s against 87.3 s plain).
+Named deviation: `loadfile` re-sorts files by size unless `--no-loadscope-reorder` is given; the plugin turns that re-sort off for its own job and says so in its first line of output. Measured cost on a sample suite: none (88.6 s against 87.3 s plain).
 
 ## Sentences (one test each, named by the sentence)
 B1. Two jobs with different names order the test files differently; every worker of one job sees the same order.
