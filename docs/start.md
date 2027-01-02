@@ -36,6 +36,12 @@ testtorrent-job <pytest args>
 python -m testtorrent.job <pytest args>
 ```
 
+In its arguments the text `{pass}` is replaced by the number of the pass, starting at 1. In CI, name report files with it, or each pass overwrites the last one's:
+
+```bash
+testtorrent-job --junit-xml='reports/junit-{pass}.xml'
+```
+
 It runs one **pass** (an ordinary pytest run in a new process). While a pass exits **75**, it runs another. It ends with the exit code of the first pass that does not exit 75.
 
 **Exit code 75 from `pytest` run by hand** means: nothing failed in this pass, but some tests were held by other jobs and were not run here. It is not a pass or a failure of your code yet. Run again, or use `testtorrent-job`. A pass with a failure exits with pytest's own code, whether or not tests were held.

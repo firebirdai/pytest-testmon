@@ -10,8 +10,10 @@ _MOST_PASSES = 3600
 
 
 def main(args: list[str]) -> int:
-    for _ in range(_MOST_PASSES):
-        code = subprocess.call([sys.executable, "-m", "pytest", *args])
+    """Each pass gets the arguments with the text `{pass}` replaced by its number, from 1."""
+    for number in range(1, _MOST_PASSES + 1):
+        own = [a.replace("{pass}", str(number)) for a in args]
+        code = subprocess.call([sys.executable, "-m", "pytest", *own])
         if code != WORK_REMAINS:
             return code
     return WORK_REMAINS

@@ -10,7 +10,7 @@ unmodified from PyPI. The plugin talks to a proof server, which is not in this r
 pip install "testtorrent @ git+https://github.com/firebirdai/pytest-testmon.git@<sha>"
 export TESTTORRENT_STORE=http://store.example:8080
 export TESTTORRENT_API_KEY_FILE=/path/to/key-file
-testtorrent-job <pytest args>
+testtorrent-job --junit-xml='<dir>/junit-{pass}.xml' <pytest args>   # in CI; {pass} is the pass number
 ```
 
 Without `TESTTORRENT_STORE` the plugin registers nothing and pytest behaves as without it.
