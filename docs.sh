@@ -31,7 +31,7 @@ rm -rf "$MD/demo"
 {
   printf '# Units\n\n[Start](index.html). Each unit links to its generated page.\n\n'
   printf '| Unit | What it is for | Public functions and methods |\n|---|---|---|\n'
-  for f in src/testtorrent/{__init__,job,selection_testmon}.py src/testtorrent/schedule/{__init__,plugin,asking,collection,store,shared}.py \
+  for f in src/testtorrent/{__init__,job,selection_testmon}.py src/testtorrent/schedule/{__init__,plugin,worker,controller,decision,file_proof,records,store,settings}.py \
     src/testtorrent/environment/{__init__,core}.py src/testtorrent/proof/__init__.py; do
     mod=${f#src/}; mod=${mod%.py}; mod=${mod%/__init__}
     sentence=$(sed -n '1{s/^"""//;s/"""$//;p;}' "$f")
@@ -64,6 +64,7 @@ section() { # PAGE FILE START: from the line matching START up to the next "## "
 { cat docs/collection.md; for h in '^Known solution' '^## Mapping' '^## What a job does' '^## Layers' '^## Accepted limits'; do
     section collection "$D/collection.md" "$h"; done; } >"$MD/collection.md"
 
+cp "$D/roles.md" "$MD/roles.md"
 cp docs/where-to-change.md "$MD/where-to-change.md"
 cp docs/limits.md "$MD/limits.md"
 
@@ -81,15 +82,15 @@ for f in tests/schedule/test_*.py tests/proof/test_*.py tests/environment/test_*
   } >"$OUT/tests/$n.html"
 done
 
-# Sentences B, C, F, K, M, N and J, each with the tests named after it.
+# Sentences B, C, F, J, K, M, N and R, each with the tests named after it.
 {
   printf '# Sentences and their tests\n\n[Start](index.html). A test belongs to a sentence by its name (`test_b4_...`). The link shows that the test exists, not that it passed in this build.\n'
-  for set in "B:swarm.md:swarm" "C:collection.md:collection" "F:collection.md:collection" "K:claims.md:claims" "M:memory.md:memory" "N:processes.md:processes" "J:arguments.md:arguments"; do
+  for set in "B:swarm.md:swarm" "C:collection.md:collection" "F:collection.md:collection" "K:claims.md:claims" "M:memory.md:memory" "N:processes.md:processes" "J:arguments.md:arguments" "R:roles.md:roles"; do
     IFS=: read -r letter file _ <<<"$set"
     last=$(grep -oE "^(- )?$letter[0-9]+" "$D/$file" | sed 's/^- //' | tail -1)
     printf '\n## %s1 to %s, from `docs/design/%s`\n\n| # | Sentence | Test |\n|---|---|---|\n' "$letter" "$last" "$file"
     grep -E "^(- )?$letter[0-9]+\. " "$D/$file" | sed 's/^- //' | while IFS= read -r line; do
-      id=${line%%.*}; text=${line#*. }; low=$(printf '%s' "$id" | tr 'BCFKMNJ' 'bcfkmnj')
+      id=${line%%.*}; text=${line#*. }; low=$(printf '%s' "$id" | tr 'BCFJKMNR' 'bcfjkmnr')
       links=
       while IFS=: read -r test_file test_name; do
         [ -n "$test_file" ] || continue

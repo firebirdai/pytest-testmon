@@ -49,7 +49,7 @@ It becomes a proof, with no change to the model: a Group with a Fingerprint and 
 - Name: `path::<all passed>`.
 - Record: the test ids of the file and the union of what those tests depend on (file and checksums), as the engine reports it.
 - Fingerprint: the engine's fingerprint of that union, so it is current exactly when every dependency of every test of the file is unchanged.
-- Who publishes: any job that ends with every test of a file passed here or proved elsewhere. Never when a test of the file failed, was held elsewhere, was deselected, or has no record.
+- Who publishes: the controller of any job, once every test of a file has ended well, passed here or proved elsewhere. Never when a test of the file failed, was held elsewhere, was deselected, or has no record.
 - Who reads: the controller, once, before collection. One record and one ask per file.
 
 Sentences:
@@ -61,6 +61,6 @@ Sentences:
 - F6. A dependency shared by many files is read and checked once per decision.
 - F7. Without a current `<all passed>` proof a file is collected and its tests are asked about one at a time, as before; nothing is asked per test before collection.
 - F8. When a test fails, the job publishes a failed verdict for its file's `<all passed>` name at every fingerprint of that name that is current for it; a file with a failed verdict at its current fingerprint is collected.
-- F9. Under `--dist load`, a file whose tests were split between workers gets no `<all passed>` proof: it is collected and its tests are proved one at a time.
+- F9. Under `--dist load`, a file whose tests were split between workers gets its `<all passed>` proof: the controller publishes it from the store's records when the last test has ended well.
 
 Not built yet: a proof per directory or for the whole run. Measure F5 first.
