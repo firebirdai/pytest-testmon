@@ -48,3 +48,5 @@ nosetests.xml
 # uv / build output
 /.venv/
 /uv.lock.bak
+
+/site/

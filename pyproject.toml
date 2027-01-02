@@ -1,67 +1,19 @@
 [build-system]
-requires = ["setuptools", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [project]
-name = "pytest-testmon"
-authors = [
-    { name = "Tibor Arpas", email = "tibor@testmon.org" },
-]
-dynamic = ["version"]
+name = "testtorrent"
+version = "0.1.0"
+requires-python = ">=3.11,<3.13"
+# httpx2: what the generated proof package imports.
+dependencies = ["pytest>=8", "coverage", "pytest-testmon==2.4.3b4", "httpx", "httpx2", "attrs", "python-dateutil"]
 
-description = "selects tests affected by changed files and methods"
-readme = "README.md"
-requires-python = ">=3.11"
-keywords = ["testing", "pytest", "plugin"]
-license = { text = "MIT" }
-classifiers = [
-    "Development Status :: 4 - Beta",
-    "Intended Audience :: Developers",
-    "Operating System :: POSIX",
-    "Operating System :: Microsoft :: Windows",
-    "Operating System :: MacOS :: MacOS X",
-    "Topic :: Software Development :: Testing",
-    "Topic :: Software Development :: Libraries",
-    "Topic :: Utilities",
-    "Programming Language :: Python",
-    "Framework :: Pytest",
-]
-dependencies = [
-    "pytest<10,>=5",
-    "packaging>=20",
-    "coverage>=6,<8",
-    "urllib3>=2.7,<3",
-]
-
-[project.optional-dependencies]
-telemetry = ["opentelemetry-sdk>=1.30,<2", "opentelemetry-exporter-otlp-proto-http>=1.30,<2"]
-
-[project.urls]
-Homepage = "https://testmon.org"
-Source = "https://github.com/tarpas/pytest-testmon"
+[project.scripts]
+testtorrent-job = "testtorrent.job:cli"
 
 [project.entry-points.pytest11]
-pytest-testmon = "testmon.pytest_testmon"
+testtorrent = "testtorrent.schedule.plugin"
 
-[tool.setuptools]
-packages = ["testmon"]
-
-[tool.setuptools.dynamic]
-version = {attr = "testmon.TESTMON_VERSION"}
-
-# Development dependencies, managed by uv: `uv sync` then `uv run pytest` / `uv run tox`.
-[dependency-groups]
-dev = [
-    "pytest==9.0.3",
-    "pytest-cov",
-    "pytest-xdist",
-    "pytest-mock",
-    "ruff",
-    "tox",
-    "tox-gh-actions",
-    "pre-commit",
-    { include-group = "selector" },
-]
-selector = [
-    "pytest-testmon-stable @ https://github.com/tarpas/pytest-testmon/releases/download/v2.4.3b4/pytest_testmon_stable-2.4.3b4%2Bstable-py3-none-any.whl",
-]
+[tool.hatch.build.targets.wheel]
+packages = ["src/testtorrent"]
